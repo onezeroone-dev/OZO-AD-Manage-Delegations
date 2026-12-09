@@ -1,382 +1,682 @@
-#Requires -Modules ActiveDirectory,DFSN,DFSR,DSACL,GroupPolicy,ImportExcel,OZO,OZOAD,OZOFiles,OZOLogger
+#Requires -Version 5.1
+#Requires -Modules ActiveDirectory,DFSN,DFSR,GroupPolicy,@{ModuleName="DSACL";ModuleVersion="1.0.0"},@{ModuleName="ImportExcel";ModuleVersion="7.8.10"},@{ModuleName="OZO";ModuleVersion="1.9.1"},@{ModuleName="OZOAD";ModuleVersion="1.1.1"},@{ModuleName="OZOFiles";ModuleVersion="1.2.0"},@{ModuleName="OZOLogger";ModuleVersion="1.2.1"}
 
 <#PSScriptInfo
-    .VERSION 0.0.2
+    .VERSION 1.0.0
     .GUID 069ad55f-163a-4900-b35b-2a1100d64e81
     .AUTHOR Andy Lievertz <alievertz@onezeroone.dev>
     .COMPANYNAME One Zero One
-    .COPYRIGHT This script is released under the terms of the GNU General Public License ("GPL") version 2.0.
-    .TAGS 
+    .COPYRIGHT Copyright (C) 2025-2026 Andy Lievertz. Released under the GNU General Public License, version 2 only (GPL-2.0-only).
+    .TAGS
     .LICENSEURI https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/blob/main/LICENSE
     .PROJECTURI https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations
-    .ICONURI 
-    .EXTERNALMODULEDEPENDENCIES ActiveDirectory,DFSN,DFSR,DSACL,GroupPolicy,ImportExcel
-    .REQUIREDSCRIPTS 
-    .EXTERNALSCRIPTDEPENDENCIES 
+    .ICONURI
+    .EXTERNALMODULEDEPENDENCIES ActiveDirectory,DFSN,DFSR,GroupPolicy
+    .REQUIREDSCRIPTS
+    .EXTERNALSCRIPTDEPENDENCIES
     .RELEASENOTES https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/blob/main/CHANGELOG.md
+    .PRIVATEDATA
 #>
 
-<# 
+<#
     .SYNOPSIS
-    See description.
-    .DESCRIPTION 
-    Creates AD delegations based on a configuration file. This script can create OU Delegations, apply permissions to GPOs, grant access to DFSN roots, grant access to DFSN folders, and create delegations to DFSR replication groups.
+    Grants the Active Directory, Group Policy and DFS permissions listed in a JSON configuration file.
+    .DESCRIPTION
+    The ozo-ad-manage-delegations script reads a JSON configuration file and grants the permissions it lists: delegations on organizational units (OUs), permissions on Group Policy objects (GPOs), administration of DFS namespace roots, access to DFS namespace folders, and delegations on DFS Replication groups. Each combination of a target, an identity and a permission is checked and then granted, and becomes one row of an Excel (.xlsx) results report.
+
+    WARNING: this script changes who can control your domain. It only grants permissions; it never removes any. Review the configuration and run the script with the WhatIf parameter first.
+
+    A permission is granted only if its target, its identity and its permission name all exist. A combination that fails a check or can't be granted is reported and makes the script exit with code 1, but doesn't stop the others.
     .PARAMETER Configuration
-    Path to the JSON configuration file. Defaults to "ad-create-delegations.json" in the same directory as the script.
+    Specifies the path to the JSON configuration file. The default is ozo-ad-manage-delegations.json in the script's folder. If that file doesn't exist there but ad-create-delegations.json, the default of earlier versions, does, the script uses it and logs a warning.
     .PARAMETER OutDir
-    Path for the Excel results report. Defaults to the current directory.
+    Specifies the folder for the Excel results report. The default is the current location. If the folder isn't writable, the script logs a warning and uses the current location.
+    .PARAMETER PassThru
+    Writes one result object for each permission to the pipeline. By default, this script doesn't write objects to the pipeline.
+    .PARAMETER WhatIf
+    Shows what would happen if the script runs. The checks still run and messages are still logged; no permission is granted and no report is written. To check that OutDir is writable, the script still creates and deletes a temporary file there.
+    .PARAMETER Confirm
+    Prompts you for confirmation before granting each permission and before writing the Excel report.
+    .EXAMPLE
+    ozo-ad-manage-delegations -Configuration "C:\Delegations\delegations.json" -WhatIf
+    Checks every permission in C:\Delegations\delegations.json and shows what would be granted, without granting anything.
+    .EXAMPLE
+    ozo-ad-manage-delegations -Configuration "C:\Delegations\delegations.json" -OutDir "C:\Reports"
+    Grants the permissions in C:\Delegations\delegations.json and writes the results report to C:\Reports.
+    .EXAMPLE
+    ozo-ad-manage-delegations -PassThru | Where-Object { $_.Outcome -eq "Failed" }
+    Grants the permissions in ozo-ad-manage-delegations.json in the script's folder and returns the ones that failed.
+    .INPUTS
+    None. You can't pipe objects to this script.
+    .OUTPUTS
+    None. By default, the script doesn't write objects to the pipeline. With the PassThru parameter, it writes one System.Management.Automation.PSCustomObject for each permission, with the properties Type, Target, Identity, Permission, Description, Validates, Success, Outcome and Messages. Outcome is Granted, WhatIf, Declined or Failed. Success is True only when the permission was granted.
+
+    The exit code is 1 when the configuration or the environment is invalid, when any permission failed, or when the report couldn't be written; otherwise it is 0.
     .LINK
     https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/blob/main/README.md
     .LINK
     https://github.com/SimonWahlin/DSACL/blob/master/docs
     .LINK
-    https://learn.microsoft.com/en-us/powershell/module/grouppolicy/set-gppermission?view=windowsserver2022-ps
+    https://learn.microsoft.com/powershell/module/grouppolicy/set-gppermission
     .LINK
-    https://learn.microsoft.com/en-us/powershell/module/dfsn/grant-dfsnaccess?view=windowsserver2022-ps
+    https://learn.microsoft.com/powershell/module/dfsn/set-dfsnroot
     .LINK
-    https://learn.microsoft.com/en-us/powershell/module/dfsr/grant-dfsrdelegation?view=windowsserver2022-ps
+    https://learn.microsoft.com/powershell/module/dfsn/grant-dfsnaccess
+    .LINK
+    https://learn.microsoft.com/powershell/module/dfsr/grant-dfsrdelegation
     .NOTES
-    Run this script as a user with rights to create AD delegations (e.g., a Domain Admin) from within a writable directory.
+    Run this script as a user with rights to create AD delegations (for example, a Domain Admin).
+
+    Requires Windows PowerShell 5.1 or PowerShell 7; the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0 and OZOLogger 1.2.1.
+
+    Messages are written through OZOLogger to the Windows Event Log: to Applications and Services Logs > One Zero One > Operational when the One Zero One event provider is installed, and otherwise to Applications and Services Logs > Microsoft > Windows > PowerShell > Operational as event 4100. In an interactive session they're also written to the console. Writing to the event log doesn't support -WhatIf, so messages are logged even with -WhatIf.
+
+    Known limitation: when the caller's $ErrorActionPreference is Stop, or the script is started with -File and -ErrorAction Stop, the first error that OZOLogger writes becomes a terminating error and the script stops at that error.
+
+    Copyright (C) 2025-2026 Andy Lievertz. SPDX-License-Identifier: GPL-2.0-only. This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License version 2 as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See https://www.gnu.org/licenses/old-licenses/gpl-2.0.html for details.
 #>
 
-# PARAMETERS
-[CmdletBinding(SupportsShouldProcess = $true)] Param (
-    [Parameter(Mandatory=$false,HelpMessage="Path to the JSON configuration file")][String]$Configuration = (Join-Path -Path $PSScriptRoot -ChildPath "ad-create-delegations.json"),
-    [Parameter(Mandatory=$false,HelpMessage="Path for the Excel results report")][String]$OutDir = (Get-Location)
+# Parameters; Configuration has no default here, because Windows PowerShell 5.1 leaves $PSScriptRoot empty in the parameter defaults of a script started with -File
+[CmdletBinding(SupportsShouldProcess=$true)]
+Param (
+    [Parameter(Mandatory=$false,Position=0,HelpMessage="Specifies the path to the JSON configuration file.")][ValidateNotNullOrEmpty()][String]$Configuration,
+    [Parameter(Mandatory=$false,Position=1,HelpMessage="Specifies the folder for the Excel results report.")][ValidateNotNullOrEmpty()][String]$OutDir = (Get-Location),
+    [Parameter(Mandatory=$false,HelpMessage="Writes one result object for each permission to the pipeline.")][Switch]$PassThru
 )
 
+# Use strict mode to catch uninitialized variables and missing properties
+Set-StrictMode -Version Latest
+
 # CLASSES
-Class Main {
+# OZOMain class
+Class OZOMain {
+    # PROPERTIES: Booleans
+    [Boolean] $Success = $true
     # PROPERTIES: Strings
+    [String] $jsonPath  = $null
+    [String] $OutDir    = $null
     [String] $excelPath = $null
+    # PROPERTIES: Object arrays
+    [Object[]] $Json = @()
     # PROPERTIES: PSCustomObjects
-    [PSCustomObject] $Json     = $null
     [PSCustomObject] $ozoLogger = $null
-    # PROPERTIES: PSCUstomObject lists
-    [System.Collections.Generic.List[PSCustomObject]] $ouDelegations         = @()
-    [System.Collections.Generic.List[PSCustomObject]] $gpoPermissions        = @()
-    [System.Collections.Generic.List[PSCustomObject]] $dfsnRootPermissions   = @()
-    [System.Collections.Generic.List[PSCustomObject]] $dfsnFolderPermissions = @()
-    [System.Collections.Generic.List[PSCustomObject]] $dfsrPermissions       = @()
+    # PROPERTIES: OZOPermission Lists
+    [System.Collections.Generic.List[OZOPermission]] $Permissions = @()
+    # PROPERTIES: Hidden PSCmdlets
+    Hidden [System.Management.Automation.PSCmdlet] $ScriptCmdlet = $null
     # METHODS: Constructor method
-    Main($Configuration,$OutDir) {
-        # Create a logger object
-        $this.ozoLogger = (New-OZOLogger)
-        # Declare ourselves to the world
+    OZOMain([String]$Configuration,[String]$ScriptRoot,[String]$OutDir,[System.Management.Automation.PSCmdlet]$ScriptCmdlet) {
+        # Set properties; ScriptCmdlet is the script's own $PSCmdlet, so methods can honour -WhatIf and -Confirm
+        $this.ozoLogger    = (New-OZOLogger)
+        $this.jsonPath     = $Configuration
+        $this.OutDir       = $OutDir
+        $this.ScriptCmdlet = $ScriptCmdlet
+        # Log a process start message
         $this.ozoLogger.Write("Starting process.","Information")
-        # And the results of ValidateConfiguration and ValidateEnvironment to set validates
-        If (($this.ValidateConfiguration($Configuration) -And $this.ValidateEnvironment($OutDir)) -eq $true) {
-            # Configuration and environment validate; call the permissions methods
-            $this.CreateOUDelegations()
-            $this.SetGPOPermissions()
-            $this.GrantDFSNRootPermissions()
-            $this.GrantDFSNFolderPermissions()
-            $this.GrantDFSRPermissions()
+        # Determine if no configuration was specified
+        If ([String]::IsNullOrEmpty($Configuration)) {
+            # No configuration was specified; use the default
+            $this.SetDefaultConfiguration($ScriptRoot)
         }
-        # Report
-        $this.Report()
-        $this.ozoLogger.Write("Process complete.","Information")
+        # Determine if the configuration and the environment are valid
+        If ($this.ValidateConfiguration() -eq $true -And $this.ValidateEnvironment() -eq $true) {
+            # Configuration and environment are valid; create every permission object before anything is granted
+            $this.AddOUDelegations()
+            $this.AddGPOPermissions()
+            $this.AddDFSNRootPermissions()
+            $this.AddDFSNFolderPermissions()
+            $this.AddDFSRPermissions()
+            # Grant the permissions
+            $this.GrantPermissions()
+            # Determine if writing the report failed
+            If ($this.Report() -eq $false) {
+                # Report failed; set Success
+                $this.Success = $false
+            }
+        } Else {
+            # Configuration or environment is invalid; set Success
+            $this.Success = $false
+        }
+        # Determine if the process succeeded
+        If ($this.Success -eq $true) {
+            # Process succeeded; log a process end message
+            $this.ozoLogger.Write("Process complete.","Information")
+        } Else {
+            # Process failed; log a process end message
+            $this.ozoLogger.Write("Process complete with errors.","Warning")
+        }
     }
-    # METHODS: Configuration validation method
-    Hidden [Boolean] ValidateConfiguration($Configuration) {
-        # control variable
-        [Boolean]$Return = $true
-        # Determine if the JSON path is valid
-        If ([Boolean](Test-Path -Path $Configuration -ErrorAction SilentlyContinue) -eq $true) {
-            # JSON path is valid; try to read the JSON
+    # METHODS: SetDefaultConfiguration method
+    Hidden [Void] SetDefaultConfiguration([String]$ScriptRoot) {
+        # Set the path of the default configuration, and of the default of versions before 1.0.0
+        $this.jsonPath = (Join-Path -Path $ScriptRoot -ChildPath "ozo-ad-manage-delegations.json")
+        [String] $oldPath = (Join-Path -Path $ScriptRoot -ChildPath "ad-create-delegations.json")
+        # Determine if only the old default exists
+        If ((Test-Path -LiteralPath $this.jsonPath -PathType Leaf) -eq $false -And (Test-Path -LiteralPath $oldPath -PathType Leaf) -eq $true) {
+            # Only the old default exists; use it and log a warning
+            $this.ozoLogger.Write(("Using the old default configuration file " + $oldPath + ". Please rename it to ozo-ad-manage-delegations.json."),"Warning")
+            $this.jsonPath = $oldPath
+        }
+    }
+    # METHODS: ValidateConfiguration method
+    Hidden [Boolean] ValidateConfiguration() {
+        # Control variable
+        [Boolean] $Return = $true
+        # Determine if the jsonPath is an existing file
+        If ((Test-Path -LiteralPath $this.jsonPath -PathType Leaf) -eq $true) {
+            # jsonPath is an existing file; try to read and parse it, through a variable so that Windows PowerShell 5.1 doesn't nest a top-level array
             Try {
-                $this.Json = Get-Content $Configuration -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                # Success
+                $Parsed = (Get-Content -LiteralPath $this.jsonPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+                $this.Json = @($Parsed)
+                # Success; get the parts of the JSON that are objects
+                [Object[]] $Objects = @($this.Json | Where-Object { $null -ne $_ -And $_.PSObject.BaseObject -Is [System.Management.Automation.PSCustomObject] })
+                # Determine if the JSON is not an object or an array of objects
+                If ($Objects.Count -eq 0 -Or $Objects.Count -ne $this.Json.Count) {
+                    # JSON is not an object; log an error
+                    $this.ozoLogger.Write(("The JSON in " + $this.jsonPath + " is not an object."),"Error")
+                    $Return = $false
+                }
             } Catch {
-                # Failure
-                $this.ozoLogger.Write(("Invalid JSON in " + $Configuration + "."),"Error")
+                # Failure; log an error
+                $this.ozoLogger.Write(("Invalid JSON in " + $this.jsonPath + " with error " + $_.Exception.Message + "."),"Error")
                 $Return = $false
             }
         } Else {
-            # JSON path is not valid
-            $this.ozoLogger.Write(("Could not read configuration file " + $Configuration + "."),"Error")
+            # jsonPath is not an existing file; log an error
+            $this.ozoLogger.Write(("Could not read configuration file " + $this.jsonPath + "."),"Error")
             $Return = $false
         }
         # Return
         return $Return
     }
-    # METHODS: Environment validation method
-    Hidden [Boolean] ValidateEnvironment($OutDir) {
+    # METHODS: ValidateEnvironment method
+    Hidden [Boolean] ValidateEnvironment() {
         # Control variable
         [Boolean] $Return = $true
-        # Determine if outDir is writable
-        If ((Test-OZOPath -Path $OutDir -Writable) -eq $true) {
-            # OutDir is writable
-            $this.excelPath = (Join-Path -Path $OutDir -ChildPath ((Get-OZO8601Date -Time) + "-ozo-ad-manage-delegations.xlsx"))
-            $this.ozoLogger.Write(("Using " + $this.excelPath + " for the Excel report."),"Information")
-        } Else {
-            # OutDir is not writable
+        # Get the folder for the report
+        [String] $reportDir = $this.GetWritableDirectory($this.OutDir)
+        # Determine if OutDir is not writable
+        If ([String]::IsNullOrEmpty($reportDir)) {
+            # OutDir is not writable; log a warning and fall back to the current location
             $this.ozoLogger.Write("Provided output directory is not writable.","Warning")
-            # Determine if current location is writable
-            If ((Test-OZOPath -Path (Get-Location) -Writable) -eq $true) {
-                # Current location is writable
-                $this.excelPath = (Join-Path -Path (Get-Location) -ChildPath ((Get-OZO8601Date -Time) + "-ozo-ad-manage-delegations.xlsx"))
-                $this.ozoLogger.Write(("Using " + $this.excelPath + " for the Excel results report."),"Information")
-            } Else {
-                # Current location is not writable
-                $this.ozoLogger.Write("Current directory is not writable; cannot proceed.","Error")
-                $Return = $false
-            }
+            $reportDir = $this.GetWritableDirectory((Get-Location).Path)
+        }
+        # Determine if no folder is writable
+        If ([String]::IsNullOrEmpty($reportDir)) {
+            # No folder is writable; log an error
+            $this.ozoLogger.Write("Current directory is not writable; cannot proceed.","Error")
+            $Return = $false
+        } Else {
+            # A folder is writable; set excelPath
+            $this.excelPath = (Join-Path -Path $reportDir -ChildPath ((Get-OZO8601Date -Time) + "-ozo-ad-manage-delegations.xlsx"))
+            $this.ozoLogger.Write(("Using " + $this.excelPath + " for the Excel report."),"Information")
         }
         # Return
         return $Return
     }
-    # METHODS: CreateDelegations method
-    Hidden [Void] CreateOUDelegations() {
-        # Determine if there are OU Delegations to process
-        If (($this.Json.ADOUDelegations).Count -gt 0) {
-            # There are OU Delegations to process; report
+    # METHODS: GetWritableDirectory method
+    Hidden [String] GetWritableDirectory([String]$Path) {
+        # Control variable
+        [String] $Return = ""
+        # Try to resolve the path to a file system path
+        Try {
+            [System.Management.Automation.PathInfo] $pathInfo = (Resolve-Path -LiteralPath $Path -ErrorAction Stop)
+            # Success; determine if the path is a file system directory
+            If ($pathInfo.Provider.Name -eq "FileSystem" -And (Test-Path -LiteralPath $pathInfo.ProviderPath -PathType Container) -eq $true) {
+                # Path is a file system directory; determine if it is writable; -WhatIf:$false because Test-OZOPath reports "not writable" with -WhatIf
+                If ((Test-OZOPath -Path ([System.Management.Automation.WildcardPattern]::Escape($pathInfo.ProviderPath)) -Writable -WhatIf:$false -Confirm:$false) -eq $true) {
+                    # Path is writable; set Return
+                    $Return = $pathInfo.ProviderPath
+                }
+            }
+        } Catch {
+            # Failure; the path can't be used
+            $Return = ""
+        }
+        # Return the full path, or an empty string if the path can't be used
+        return $Return
+    }
+    # METHODS: GetEntries method
+    Hidden [Object[]] GetEntries([String]$Key) {
+        # Control variable
+        [System.Collections.Generic.List[Object]] $Entries = @()
+        # Iterate over the JSON objects
+        ForEach ($jsonObject in $this.Json) {
+            # Determine if the object has this key; look it up by name, because strict mode throws on a missing property
+            If ($null -ne $jsonObject.PSObject.Properties[$Key]) {
+                # Object has this key; iterate over its entries
+                ForEach ($Entry in @($jsonObject.PSObject.Properties[$Key].Value)) {
+                    # Determine if the entry is not null
+                    If ($null -ne $Entry) {
+                        # Entry is not null; add it to the list
+                        $Entries.Add($Entry)
+                    }
+                }
+            }
+        }
+        # Return
+        return $Entries.ToArray()
+    }
+    # METHODS: GetValues method
+    Hidden [String[]] GetValues([Object]$Entry,[String]$Key) {
+        # Control variable; a missing key becomes one empty value, so it is reported as a failed permission instead of being ignored
+        [String[]] $Return = @("")
+        # Determine if the entry has a value for this key
+        If ($null -ne $Entry.PSObject.Properties[$Key] -And $null -ne $Entry.PSObject.Properties[$Key].Value) {
+            # Entry has a value; get it as an array of strings
+            $Return = @($Entry.PSObject.Properties[$Key].Value | ForEach-Object { [String]$_ })
+        }
+        # Determine if the array is empty
+        If ($Return.Count -eq 0) {
+            # Array is empty; log a warning
+            $this.ozoLogger.Write(("An entry in the configuration has an empty " + $Key + " list, so it grants nothing."),"Warning")
+        }
+        # Return
+        return $Return
+    }
+    # METHODS: AddOUDelegations method
+    Hidden [Void] AddOUDelegations() {
+        # Get the entries
+        [Object[]] $Entries = $this.GetEntries("ADOUDelegations")
+        # Determine if there are entries to process
+        If ($Entries.Count -gt 0) {
+            # There are entries to process; get the schema map once, because it reads the whole AD schema
             $this.ozoLogger.Write("Processing Delegations.","Information")
-            # Iterate over the OU Delegations
-            ForEach ($delegation in $this.Json.ADOUDelegations) {
+            [Hashtable] $guidMap = $this.GetGuidMap()
+            # Iterate over the entries
+            ForEach ($Entry in $Entries) {
                 # Iterate over the OUs
-                ForEach ($ouDN in $delegation.OUs) {
+                ForEach ($ouDN in $this.GetValues($Entry,"OUs")) {
                     # Iterate over the Identities
-                    ForEach ($identity in $delegation.Identities) {
+                    ForEach ($Identity in $this.GetValues($Entry,"Identities")) {
                         # Iterate over the Permissions
-                        ForEach ($permission in $delegation.Permissions) {
-                            # Create an OUDelegation object for this Delegation's OU + Identity + Permission
-                            $this.ouDelegations.Add(([OUDelegation]::new($ouDN,$identity,$permission)))
+                        ForEach ($Permission in $this.GetValues($Entry,"Permissions")) {
+                            # Create an object for this OU + Identity + Permission
+                            $this.Permissions.Add(([OUDelegation]::new($ouDN,$Identity,$Permission,$guidMap)))
                         }
                     }
                 }
             }
         } Else {
-            # There are no OU Delegations to process
+            # There are no entries to process
             $this.ozoLogger.Write("No delegations to process.","Warning")
         }
     }
-    # METHODS: SetGPOPermissions method
-    Hidden [Void] SetGPOPermissions() {
-        # Determine if there are GPO Permissions to process
-        If (($this.Json.ADGPOPermissions).Count -gt 0) {
-            # There are GPO Permissiont to process; report
+    # METHODS: GetGuidMap method
+    Hidden [Hashtable] GetGuidMap() {
+        # Control variable
+        [Hashtable] $Return = @{}
+        # Try to create the schema map
+        Try {
+            $Return = (New-OZOADGuidMap -ErrorAction Stop)
+            # Success; determine if there is no map
+            If ($null -eq $Return) {
+                # There is no map; throw, so it is handled as a failure
+                throw "New-OZOADGuidMap returned nothing."
+            }
+        } Catch {
+            # Failure; log an error and set Success; delegations that need the map fail, and the others continue
+            $this.ozoLogger.Write(("Could not read the AD schema. Error message is: " + $_),"Error")
+            $this.Success = $false
+            $Return = @{}
+        }
+        # Return
+        return $Return
+    }
+    # METHODS: AddGPOPermissions method
+    Hidden [Void] AddGPOPermissions() {
+        # Get the entries
+        [Object[]] $Entries = $this.GetEntries("ADGPOPermissions")
+        # Determine if there are entries to process
+        If ($Entries.Count -gt 0) {
+            # There are entries to process; iterate over them
             $this.ozoLogger.Write("Processing GPO Permissions.","Information")
-            # Iterate over the Permissions
-            ForEach ($gpoPermission in $this.Json.ADGPOPermissions) {
+            ForEach ($Entry in $Entries) {
                 # Iterate over the GPO Names
-                ForEach ($gpoName in $gpoPermission.GPONames) {
+                ForEach ($gpoName in $this.GetValues($Entry,"GPONames")) {
                     # Iterate over the Group Names
-                    ForEach ($group in $gpoPermission.GroupNames) {
+                    ForEach ($Group in $this.GetValues($Entry,"GroupNames")) {
                         # Iterate over the Permissions
-                        ForEach ($permission in $gpoPermission.Permissions) {
-                            # Create a GPOPermissions object for this GPO Name + Group Name + Permission
-                            $this.gpoPermissions.Add(([GPOPermissions]::new($gpoName,$group,$permission)))
+                        ForEach ($Permission in $this.GetValues($Entry,"Permissions")) {
+                            # Create an object for this GPO Name + Group Name + Permission
+                            $this.Permissions.Add(([GPOPermission]::new($gpoName,$Group,$Permission)))
                         }
                     }
                 }
             }
         } Else {
-            # There are no GPO Permissiosn to process
+            # There are no entries to process
             $this.ozoLogger.Write("No GPO permissions to process.","Warning")
         }
     }
-    # METHODS: GrantDFSNRootPermissions method
-    Hidden [Void] GrantDFSNRootPermissions() {
-        # Determine if there are DFSN Root Permissions to process
-        If (($this.Json.ADDFSNRootPermissions).Count -gt 0) {
-            # There are DFSN Root Permissions to process; report
+    # METHODS: AddDFSNRootPermissions method
+    Hidden [Void] AddDFSNRootPermissions() {
+        # Get the entries
+        [Object[]] $Entries = $this.GetEntries("ADDFSNRootPermissions")
+        # Determine if there are entries to process
+        If ($Entries.Count -gt 0) {
+            # There are entries to process; iterate over them
             $this.ozoLogger.Write("Processing DFSN root permissions.","Information")
-            # Iterate over the DFSN Root Permissions
-            ForEach ($dfsnRootPermission in $this.Json.ADDFSNRootPermissions) {
+            ForEach ($Entry in $Entries) {
                 # Iterate over the Roots
-                ForEach ($dfsnRoot in $dfsnRootPermission.DFSNRoots) {
+                ForEach ($dfsnRoot in $this.GetValues($Entry,"DFSNRoots")) {
                     # Iterate over the Identities
-                    ForEach ($identity in $dfsnRootPermission.Identities) {
-                        # Create a DFSNRootPermissions object for this Root + Identity
-                        $this.dfsnRootPermissions.Add(([DFSNRootPermissions]::new($dfsnRoot,$identity)))
+                    ForEach ($Identity in $this.GetValues($Entry,"Identities")) {
+                        # Create an object for this Root + Identity
+                        $this.Permissions.Add(([DFSNRootPermission]::new($dfsnRoot,$Identity)))
                     }
                 }
             }
         } Else {
-            # There are no DFSN Root Permissions to process
+            # There are no entries to process
             $this.ozoLogger.Write("No DFSN root permissions to set.","Warning")
         }
     }
-    # METHODS: GrantDFSNFolderPermissions method
-    Hidden [Void] GrantDFSNFolderPermissions() {
-        # Determine if there are DFSN Folder Permissions to process
-        If (($this.Json.ADDFSNFolderPermissions).Count -gt 0) {
-            # There are DFSN Folder Permissions to process
+    # METHODS: AddDFSNFolderPermissions method
+    Hidden [Void] AddDFSNFolderPermissions() {
+        # Get the entries
+        [Object[]] $Entries = $this.GetEntries("ADDFSNFolderPermissions")
+        # Determine if there are entries to process
+        If ($Entries.Count -gt 0) {
+            # There are entries to process; iterate over them
             $this.ozoLogger.Write("Processing DFSN folder permissions.","Information")
-            # Iterate over the DFSN Folder Permissions
-            ForEach ($dfsnFolderPermission in $this.Json.ADDFSNFolderPermissions) {
+            ForEach ($Entry in $Entries) {
                 # Iterate over the Folders
-                ForEach ($dfsnFolder in $dfsnFolderPermission.DFSNFolders) {
+                ForEach ($dfsnFolder in $this.GetValues($Entry,"DFSNFolders")) {
                     # Iterate over the Identities
-                    ForEach ($identity in $dfsnFolderPermission.Identities) {
-                        # Create a DFSNFolderPermissions object for this Folder + Identity
-                        $this.dfsnFolderPermissions.Add(([DFSNFolderPermissions]::new($dfsnFolder,$identity)))
+                    ForEach ($Identity in $this.GetValues($Entry,"Identities")) {
+                        # Create an object for this Folder + Identity
+                        $this.Permissions.Add(([DFSNFolderPermission]::new($dfsnFolder,$Identity)))
                     }
                 }
             }
         } Else {
-            # There are no DFSN Folder Permissions to process
+            # There are no entries to process
             $this.ozoLogger.Write("No DFSN folder permissions to set.","Warning")
         }
     }
-    # METHODS: GrantDFSRPermissions method
-    Hidden [Void] GrantDFSRPermissions() {
-        # Determine if there are DFSR Permissions to process
-        If (($this.Json.ADDFSRPermissions).Count -gt 0) {
-            # There are DFSR Permissions to process; report
+    # METHODS: AddDFSRPermissions method
+    Hidden [Void] AddDFSRPermissions() {
+        # Get the entries
+        [Object[]] $Entries = $this.GetEntries("ADDFSRPermissions")
+        # Determine if there are entries to process
+        If ($Entries.Count -gt 0) {
+            # There are entries to process; iterate over them
             $this.ozoLogger.Write("Processing DFSR Permissions.","Information")
-            # Iterate over the DFSR Permissions
-            ForEach ($dfsrPermission in $this.Json.ADDFSRPermissions) {
+            ForEach ($Entry in $Entries) {
                 # Iterate over the Groups
-                ForEach ($dfsrGroup in $dfsrPermission.DFSRGroups) {
+                ForEach ($dfsrGroup in $this.GetValues($Entry,"DFSRGroups")) {
                     # Iterate over the Identities
-                    ForEach ($identity in $dfsrPermission.Identities) {
-                        # Create a DFSRPermissions object for this Group + Identity
-                        $this.dfsrPermissions.Add(([DFSRPermissions]::new($dfsrGroup,$identity)))
+                    ForEach ($Identity in $this.GetValues($Entry,"Identities")) {
+                        # Create an object for this Group + Identity
+                        $this.Permissions.Add(([DFSRPermission]::new($dfsrGroup,$Identity)))
                     }
                 }
             }
         } Else {
-            # There are no DFSR Permissiosn to process
+            # There are no entries to process
             $this.ozoLogger.Write("No DFSR permissions to set.","Warning")
         }
     }
-    # Report method
-    Hidden [Void] Report() {
-        # Determine that at least one object was processed
-        If (($this.ouDelegations + $this.gpoPermissions + $this.dfsnRootPermissions + $this.dfsnFolderPermissions + $this.dfsrPermissions).Count -gt 0) {
-            # At least one object was processed; Produce Excel output
-            $this.ouDelegations | Select-Object -Property @{Name="Delegation";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}},@{Name="Messages";Expression={$_.messages -Join "; "}} | Export-Excel -WorksheetName "Delegations" -Path $this.excelPath
-            $this.gpoPermissions | Select-Object -Property @{Name="GPO Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}},@{Name="Messages";Expression={$_.messages -Join "; "}} | Export-Excel -WorksheetName "GPO Permissions" -Path $this.excelPath
-            $this.dfsnRootPermissions | Select-Object -Property @{Name="DFSN Root Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}},@{Name="Messages";Expression={$_.messages -Join "; "}} | Export-Excel -WorksheetName "DFSN Root Permissions" -Path $this.excelPath
-            $this.dfsnFolderPermissions | Select-Object -Property @{Name="DFSN Folder Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}},@{Name="Messages";Expression={$_.messages -Join "; "}} | Export-Excel -WorksheetName "DFSN Folder Permissions" -Path $this.excelPath
-            $this.dfsrPermissions | Select-Object -Property @{Name="DFSR Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}},@{Name="Messages";Expression={$_.messages -Join "; "}} | Export-Excel -WorksheetName "DFSR Permissions" -Path $this.excelPath
-            # Determine if session is interactive
-            If ([Environment]::UserInteractive -eq $true) {
-                # Session is interactive; produce output for the operator
-                $this.ouDelegations | Select-Object -Property @{Name="Delegation";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}} | Format-Table | Out-Host
-                $this.gpoPermissions | Select-Object -Property @{Name="GPO Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}} | Format-Table | Out-Host
-                $this.dfsnRootPermissions | Select-Object -Property @{Name="DFSN Root Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}} | Format-Table | Out-Host
-                $this.dfsnFolderPermissions | Select-Object -Property @{Name="DFSN Folder Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}} | Format-Table | Out-Host
-                $this.dfsrPermissions | Select-Object -Property @{Name="DFSR Permission";Expression={$_.Description}},@{Name="Success";Expression={$_.Success}} | Format-Table | Out-Host
-                # Determine if Excel was created
-                If ([Boolean](Test-Path -Path $this.excelPath -ErrorAction SilentlyContinue) -eq $true) {
-                    # Excel was created
-                    $this.ozoLogger.Write(("For additional information, please see " + $this.excelPath + "."),"Information")
-                } Else {
-                    $this.ozoLogger.Write("No Excel results report generated.","Warning")
-                }
-            }
-        } Else {
-            # No objects were processed
-            $this.ozoLogger.Write("No objects were processed.","Warning")
+    # METHODS: GrantPermissions method
+    Hidden [Void] GrantPermissions() {
+        # Iterate over the permissions
+        ForEach ($Permission in $this.Permissions) {
+            # Check and grant this permission
+            $Permission.Run($this.ScriptCmdlet)
         }
+        # Get the number of permissions that failed
+        [Int32] $failedCount = @($this.Permissions | Where-Object { $_.Outcome -eq "Failed" }).Count
+        # Determine if any permission failed
+        If ($failedCount -gt 0) {
+            # At least one permission failed; log a warning and set Success
+            $this.ozoLogger.Write(([String]$failedCount + " of " + $this.Permissions.Count + " permissions failed."),"Warning")
+            $this.Success = $false
+        }
+    }
+    # METHODS: Report method
+    Hidden [Boolean] Report() {
+        # Control variable
+        [Boolean] $Return = $true
+        # Set the worksheets; each permission type has a worksheet name and the heading of its first column
+        [Object[]] $Sheets = @(
+            @{ Type = "OU delegation";          Name = "Delegations";             Heading = "Delegation"             }
+            @{ Type = "GPO permission";         Name = "GPO Permissions";         Heading = "GPO Permission"         }
+            @{ Type = "DFSN root permission";   Name = "DFSN Root Permissions";   Heading = "DFSN Root Permission"   }
+            @{ Type = "DFSN folder permission"; Name = "DFSN Folder Permissions"; Heading = "DFSN Folder Permission" }
+            @{ Type = "DFSR permission";        Name = "DFSR Permissions";        Heading = "DFSR Permission"        }
+        )
+        # Determine if no permissions were processed
+        If ($this.Permissions.Count -eq 0) {
+            # No permissions were processed; warn that there is no report, which is not a failure
+            $this.ozoLogger.Write("No objects were processed.","Warning")
+            # Return
+            return $Return
+        }
+        # Determine if session is interactive
+        If ([Environment]::UserInteractive -eq $true) {
+            # Session is interactive; iterate over the worksheets to produce output for the operator
+            ForEach ($Sheet in $Sheets) {
+                # Show the permissions of this type
+                $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={$_.Description}},Success,Outcome | Format-Table | Out-Host
+            }
+        }
+        # Determine if ShouldProcess allows the report; ShouldProcess honours -WhatIf and -Confirm
+        If ($this.ScriptCmdlet.ShouldProcess($this.excelPath,"Export Excel report")) {
+            # Report is allowed; try to export it
+            Try {
+                # Iterate over the worksheets
+                ForEach ($Sheet in $Sheets) {
+                    # Export the permissions of this type
+                    $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={$_.Description}},Success,@{Name="Messages";Expression={$_.Messages -Join "; "}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -ErrorAction Stop
+                }
+                # Success; log the report path
+                $this.ozoLogger.Write(("For additional information, please see " + $this.excelPath + "."),"Information")
+            } Catch {
+                # Failure; log an error
+                $this.ozoLogger.Write(("Failed to write " + $this.excelPath + " with error " + $_.Exception.Message + "."),"Error")
+                $Return = $false
+            }
+        }
+        # Return
+        return $Return
+    }
+    # METHODS: GetRows method
+    Hidden [Object[]] GetRows([String]$Type) {
+        # Return the permissions of this type
+        return @($this.Permissions | Where-Object { $_.Type -eq $Type })
+    }
+    # METHODS: GetResults method
+    [Object[]] GetResults() {
+        # Return the permissions as plain objects for the pipeline; the comma keeps Messages an array when it has one element
+        return @($this.Permissions | Select-Object -Property Type,Target,Identity,Permission,Description,Validates,Success,Outcome,@{Name="Messages";Expression={,$_.Messages.ToArray()}})
     }
 }
 
-Class OUDelegation {
-    # PROPERTIES: Booleans, Hashtables, Strings
+# OZOPermission class; the base class of every permission, which checks a permission and then grants it
+Class OZOPermission {
+    # PROPERTIES: Booleans
     [Boolean] $Success   = $false
     [Boolean] $Validates = $false
-    # PROPERTIES: Hashtables
-    [Hashtable] $erMap   = @{}
-    [Hashtable] $guidMap = @{}
-    # PROPERTIES: Strings
-    [String] $dcOuDN      = $null
-    [String] $duOuDN      = $null
-    [String] $ouDN        = $null
-    [String] $Description = $null
+    # PROPERTIES: Strings; Outcome is Granted, WhatIf, Declined or Failed
+    [String] $Type        = $null
+    [String] $Target      = $null
     [String] $Identity    = $null
-    [String] $identityDN  = $null
     [String] $Permission  = $null
-    # PROPERTIES: PSCustomObjects
-    [PSCustomObject] $Acl         = $null
-    [PSCustomObject] $Permissions = @{
-        CreateChildComputers = "Delegates create child computer objects"
-        CreateChildContacts = "Delegates create child contacts objects"
-        CreateChildGroups = "Delegates create child groups objects"
-        CreateChildUsers = "Delegates create child user objects"
-        CreateOUs = "Delegates create OU"
-        DeleteChildComputers = "Delegates delete child computer objects"
-        DeleteChildContacts = "Delegates delete child contacts objects"
-        DeleteChildGroups = "Delegates delete child groups objects"
-        DeleteChildUsers = "Delegates delete child user objects"
-        DeleteOUs = "Delegates delete OU"
-        DomainJoinComputer = "Delegates create computer objects, Write Name, and Write name"
-        DomainLeaveComputer = "Delegates delete computer objects, Write Name, and Write name"
-        EnableDisableComputers = "Delegates enable and disable computer objects"
-        EnableDisableUsers = "Delegates enable and disable user objects"
-        FullControlComputers = "Delegates full control to computer objects"
-        FullControlContacts = "Delegates full control to contacts objects"
-        FullControlGroups = "Delegates full control to group objects"
-        FullControlUsers = "Delegates full control to user objects"
-        FullControlOUs = "Delegates full control for organizational unit objects"
-        LinkGPO = "Delegates link GPO"
-        ModifyGroupMembership = "Delegates modify group membership"
-        ResetUserPasswords = "Delegates reset password"
-        ReadBitLockerRecovery = "Delegates read to the BitLocker Recovery information"
-    }
-    # PROPERTIES: String lists
+    [String] $Description = $null
+    [String] $Outcome     = "Failed"
+    # PROPERTIES: String Lists
     [System.Collections.Generic.List[String]] $Messages = @()
-    # METHODS: Constructor method
-    OUDelegation($ouDN,$Identity,$Permission) {
-        # Set properties
-        $this.ouDN        = $ouDN
-        $this.Identity    = $Identity
-        $this.Permission  = $Permission
-        $this.Description = ($this.Permission + " for " + $this.Identity + " on " + $this.ouDN)
-        # Create a guid map and extended rights map
-        $this.guidMap = (New-OZOADGuidMap)
-        $this.erMap   = (New-OZOADExtendedRightsMap)
-        # Determine if delegation validates
-        If ($this.ValidateDelegation() -eq $true) {
-            # Delegation validated
-            $this.Validates = $true
-            # Switch on permission
-            Switch ($this.Permission) {
-                "CreateChildComputers"   { $this.Success = $this.CreateChildComputers()   }
-                "CreateChildContacts"    { $this.Success = $this.CreateChildContacts()    }
-                "CreateChildGroups"      { $this.Success = $this.CreateChildGroups()      }
-                "CreateChildUsers"       { $this.Success = $this.CreateChildUsers()       }
-                "CreateOUs"              { $this.Success = $this.CreateOUs()              }
-                "DeleteChildComputers"   { $this.Success = $this.DeleteChildComputers()   }
-                "DeleteChildContacts"    { $this.Success = $this.DeleteChildContacts()    }
-                "DeleteChildGroups"      { $this.Success = $this.DeleteChildGroups()      }
-                "DeleteChildUsers"       { $this.Success = $this.DeleteChildUsers()       }
-                "DeleteOUs"              { $this.Success = $this.DeleteOUs()              }
-                "DomainJoinComputer"     { $this.Success = $this.DomainJoinComputer()     }
-                "EnableDisableComputers" { $this.Success = $this.EnableDisableComputers() }
-                "EnableDisableUsers"     { $this.Success = $this.EnableDisableUsers()     }
-                "FullControlComputers"   { $this.Success = $this.FullControlComputers()   }
-                "FullControlContacts"    { $this.Success = $this.FullControlContacts()    }
-                "FullControlGroups"      { $this.Success = $this.FullControlGroups()      }
-                "FullControlUsers"       { $this.Success = $this.FullControlUsers()       }
-                "FullControlOUs"         { $this.Success = $this.FullControlOUs()         }
-                "LinkGPO"                { $this.Success = $this.LinkGPO()                }
-                "ModifyGroupMembership"  { $this.Success = $this.ModifyGroupMembership()  }
-                "ReadBitLockerRecovery"  { $this.Success = $this.ReadBitLockerRecovery()  }
-                "ResetUserPasswords"     { $this.Success = $this.ResetUserPasswords()     }
-                default {
-                    $this.Messages.Add(("No method found that matches " + $this.permission))
-                    $this.Success = $false
-                }
+    # METHODS: Run method; this is the only method that calls Grant
+    [Void] Run([System.Management.Automation.PSCmdlet]$ScriptCmdlet) {
+        # Check the permission
+        $this.Validates = $this.Validate()
+        # Determine if the permission does not validate
+        If ($this.Validates -eq $false) {
+            # Permission does not validate; add a message and return without granting anything
+            $this.Messages.Add($this.Type + " does not validate")
+            return
+        }
+        # Set the text for ShouldProcess, and a variable for the reason it declines
+        [String] $Text = ("Grant " + $this.Type + ": " + $this.Description)
+        [System.Management.Automation.ShouldProcessReason] $Reason = "None"
+        # Determine if ShouldProcess allows the permission; ShouldProcess honours -WhatIf and -Confirm
+        If ($ScriptCmdlet.ShouldProcess($Text,($Text + "?"),"Confirm",[ref]$Reason)) {
+            # Permission is allowed; try to grant it
+            Try {
+                $this.Grant()
+                # Success
+                $this.Success = $true
+                $this.Outcome = "Granted"
+            } Catch {
+                # Failure; keep the Failed outcome and add a message
+                $this.Messages.Add("Error granting " + $this.Type + ". Error message is: " + $_)
             }
+        # ElseIf determine if ShouldProcess declined because of -WhatIf
+        } ElseIf ($Reason -eq "WhatIf") {
+            # Declined because of -WhatIf
+            $this.Outcome = "WhatIf"
+            $this.Messages.Add("What if: this permission would be granted")
         } Else {
-            # Delegation did not validate
-            $this.Messages.Add("Delegation does not validate")
-            $this.Validates = $false
+            # Declined at the prompt
+            $this.Outcome = "Declined"
+            $this.Messages.Add("Declined at the confirmation prompt; this permission was not granted")
         }
     }
-    # METHODS: ValidateDelegation method
-    Hidden [Boolean] ValidateDelegation() {
+    # METHODS: Validate method; each class replaces it
+    Hidden [Boolean] Validate() {
+        # Throw, because a class that doesn't replace this method has a bug
+        throw "Validate is not implemented."
+    }
+    # METHODS: Grant method; each class replaces it
+    Hidden [Void] Grant() {
+        # Throw, because a class that doesn't replace this method has a bug
+        throw "Grant is not implemented."
+    }
+    # METHODS: GetIdentityDN method
+    Hidden [String] GetIdentityDN() {
+        # Escape the characters that are special in an LDAP filter; the backslash must be first
+        [String] $Escaped = $this.Identity.Replace("\","\5c").Replace("*","\2a").Replace("(","\28").Replace(")","\29")
+        # Get the AD objects with this sAMAccountName
+        [Object[]] $adObjects = @(Get-ADObject -LDAPFilter ("(sAMAccountName=" + $Escaped + ")") -ErrorAction Stop | Where-Object { $null -ne $_ })
+        # Determine if there is exactly one object
+        If ($adObjects.Count -eq 1) {
+            # There is exactly one object; return its distinguished name
+            return $adObjects[0].DistinguishedName
+        }
+        # Return an empty string
+        return ""
+    }
+    # METHODS: ValidateAccount method; for GPO, DFSN and DFSR permissions, whose cmdlets take an account name
+    Hidden [Boolean] ValidateAccount([String]$Label) {
+        # Determine if Identity is empty or null
+        If ([String]::IsNullOrEmpty($this.Identity)) {
+            # Identity is empty or null
+            $this.Messages.Add($Label + " cannot be empty or null")
+            return $false
+        }
+        # Try to find the Identity in AD
+        Try {
+            # Determine if the Identity is the sAMAccountName of an AD object
+            If ([String]::IsNullOrEmpty($this.GetIdentityDN()) -eq $false) {
+                # Identity is in AD
+                return $true
+            }
+        } Catch {
+            # Failure
+            $this.Messages.Add("Could not look up " + $Label + " in AD. Error message is: " + $_)
+            return $false
+        }
+        # Try to translate the Identity to a SID; this accepts DOMAIN\Name, and well-known principals such as Authenticated Users, which have no sAMAccountName
+        Try {
+            (New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $this.Identity).Translate([System.Security.Principal.SecurityIdentifier]) | Out-Null
+            # Success
+            return $true
+        } Catch {
+            # Failure
+            $this.Messages.Add($Label + " does not exist in AD")
+        }
+        # Return
+        return $false
+    }
+}
+
+# OUDelegation class
+Class OUDelegation : OZOPermission {
+    # PROPERTIES: Hidden strings
+    Hidden [String] $identityDN = $null
+    # PROPERTIES: Hidden hashtables
+    Hidden [Hashtable] $guidMap = @{}
+    # PROPERTIES: Static hashtables; Catalogue holds the DSACL command that grants each permission, and its arguments other than TargetDN and DelegateDN; SchemaParameter names the argument that takes the schema GUID of SchemaClass
+    Static [Hashtable] $Catalogue = @{
+        CreateChildComputers   = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        CreateChildContacts    = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        CreateChildGroups      = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        CreateChildUsers       = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        CreateOUs              = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
+        DeleteChildComputers   = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        DeleteChildContacts    = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        DeleteChildGroups      = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        DeleteChildUsers       = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        DeleteOUs              = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
+        DomainJoinComputer     = @{ Command = "Add-DSACLJoinDomain";               Arguments = @{ AllowCreate = $true } }
+        EnableDisableComputers = @{ Command = "Add-DSACLWriteAccountRestrictions"; Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        EnableDisableUsers     = @{ Command = "Add-DSACLWriteAccountRestrictions"; Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        FullControlComputers   = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        FullControlContacts    = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        FullControlGroups      = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        FullControlUsers       = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        FullControlOUs         = @{ Command = "Add-DSACLFullControl";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
+        LinkGPO                = @{ Command = "Add-DSACLLinkGPO";                  Arguments = @{ AccessType = "Allow" } }
+        ModifyGroupMembership  = @{ Command = "Add-DSACLManageGroupMember";        Arguments = @{ AccessType = "Allow" } }
+        ReadBitLockerRecovery  = @{ Command = "Add-DSACLCustom";                   Arguments = @{ ActiveDirectoryRights = "ReadProperty, ExtendedRight"; AccessControlType = "Allow"; ObjectType = [Guid]::Empty; InheritanceType = "All" }; SchemaParameter = "InheritedObjectType"; SchemaClass = "msFVE-RecoveryInformation" }
+        ResetUserPasswords     = @{ Command = "Add-DSACLResetPassword";            Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+    }
+    # PROPERTIES: Static hashtables; Aliases holds other names that are accepted for a permission
+    Static [Hashtable] $Aliases = @{
+        DeleteChildUser = "DeleteChildUsers"
+    }
+    # METHODS: Constructor method
+    OUDelegation([String]$ouDN,[String]$Identity,[String]$Permission,[Hashtable]$guidMap) {
+        # Set properties
+        $this.Type        = "OU delegation"
+        $this.Target      = $ouDN
+        $this.Identity    = $Identity
+        $this.Permission  = $Permission
+        $this.Description = ($Permission + " for " + $Identity + " on " + $ouDN)
+        $this.guidMap     = $guidMap
+    }
+    # METHODS: GetDefinition method
+    Hidden [Hashtable] GetDefinition() {
+        # Set the catalogue name
+        [String] $Name = $this.Permission
+        # Determine if the permission is an alias
+        If ([OUDelegation]::Aliases.ContainsKey($Name)) {
+            # Permission is an alias; use the name it stands for
+            $Name = [OUDelegation]::Aliases[$Name]
+        }
+        # Return the definition, or null if the permission is not in the catalogue
+        return [OUDelegation]::Catalogue[$Name]
+    }
+    # METHODS: Validate method
+    Hidden [Boolean] Validate() {
         # Control variable
         [Boolean] $Return = $true
-        # Determine if ouDN is empty or null
-        If ([String]::IsNullOrEmpty($this.ouDN)) {
-            # ouDN is empty or null
+        # Determine if the OU is empty or null
+        If ([String]::IsNullOrEmpty($this.Target)) {
+            # OU is empty or null
             $this.Messages.Add("OU cannot be empty or null")
             $Return = $false
+        } Else {
+            # OU is not empty or null; try to get its ACL
+            Try {
+                Get-Acl -Path ("AD:" + $this.Target) -ErrorAction Stop | Out-Null
+                # Success
+            } Catch {
+                # Failure
+                $this.Messages.Add("Unable to obtain ACL for " + $this.Target + ". Error message is: " + $_)
+                $Return = $false
+            }
         }
         # Determine if Identity is empty or null
         If ([String]::IsNullOrEmpty($this.Identity)) {
@@ -384,18 +684,18 @@ Class OUDelegation {
             $this.Messages.Add("Identity cannot be empty or null")
             $Return = $false
         } Else {
-            # Try to get the distinguished name of the Identity
+            # Identity is not empty or null; try to get its distinguished name, which DSACL needs
             Try {
-                $this.identityDN = (Get-ADObject -Filter {SamAccountName -eq $this.Identity} -ErrorAction Stop).DistinguishedName
-                # Success; determine if IdentityDN is empty or null
+                $this.identityDN = $this.GetIdentityDN()
+                # Success; determine if the distinguished name is empty or null
                 If ([String]::IsNullOrEmpty($this.identityDN)) {
-                    # IdentityDN is empty or null
-                    $this.Messages.Add("Failed to retrieve distinguished name for Identity")
+                    # Distinguished name is empty or null
+                    $this.Messages.Add("Identity does not exist in AD")
                     $Return = $false
                 }
             } Catch {
                 # Failure
-                $this.Messages.Add("Identity does not exist in AD")
+                $this.Messages.Add("Could not look up Identity in AD. Error message is: " + $_)
                 $Return = $false
             }
         }
@@ -403,462 +703,77 @@ Class OUDelegation {
         If ([String]::IsNullOrEmpty($this.Permission)) {
             # Permission is null or empty
             $this.Messages.Add("Permission cannot be empty or null")
-            $Return = $false
-        } Else {
-            # Permission is not null or empty; determine if it does not match the permissions hashtable
-            If (($this.Permissions.PSObject.Properties -Match $this.Permission) -eq $false) {
-                # Permission does not appear in the hash table
-                $this.Messages.Add("Permission does not exist")
-                $Return = $false
-            }
+            return $false
         }
-        # Try to get the ACL for the OU
-        Try {
-            $this.Acl = Get-ACL ("AD:" + $this.ouDN) -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Unable to obtain ACL for " + $this.ouDN))
+        # Get the definition of the permission
+        [Hashtable] $Definition = $this.GetDefinition()
+        # Determine if the permission is not in the catalogue
+        If ($null -eq $Definition) {
+            # Permission is not in the catalogue
+            $this.Messages.Add("Permission does not exist")
+            $Return = $false
+        # ElseIf determine if the permission needs a schema class that is missing; without its GUID, the permission would apply to every class
+        } ElseIf ($Definition.ContainsKey("SchemaClass") -And $null -eq $this.guidMap[$Definition["SchemaClass"]]) {
+            # Schema class is missing
+            $this.Messages.Add("The AD schema has no class named " + $Definition["SchemaClass"])
             $Return = $false
         }
         # Return
         return $Return
     }
-    # METHODS: CreateChildUsers method
-    Hidden [Boolean] CreateChildComputers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLCreateChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Computer -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding create child computers delegation. Error message is: " + $_))
-            $Return = $false
+    # METHODS: Grant method
+    Hidden [Void] Grant() {
+        # Get the definition of the permission, and a copy of its arguments so the catalogue isn't changed
+        [Hashtable] $Definition = $this.GetDefinition()
+        [String] $Command = $Definition["Command"]
+        [Hashtable] $Parameters = $Definition["Arguments"].Clone()
+        # Add the OU and the identity
+        $Parameters["TargetDN"]   = $this.Target
+        $Parameters["DelegateDN"] = $this.identityDN
+        # Determine if the permission needs the GUID of a schema class
+        If ($Definition.ContainsKey("SchemaClass")) {
+            # Permission needs a GUID; add it
+            $Parameters[$Definition["SchemaParameter"]] = [Guid]$this.guidMap[$Definition["SchemaClass"]]
         }
-        # Return
-        return $Return
-    }
-    # METHODS: CreateChildContacts method
-    Hidden [Boolean] CreateChildContacts() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLCreateChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Contact -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding create child contacts delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: CreateChildGroups method
-    Hidden [Boolean] CreateChildGroups() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLCreateChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Group -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding create child groups delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: CreateChildUsers method
-    Hidden [Boolean] CreateChildUsers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLCreateChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName User -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding create child users delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: CreateDeleteOUs method
-    Hidden [Boolean] CreateOUs() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate create OU
-        Try {
-            Add-DSACLCreateChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeGuid ($this.guidMap['OrganizationalUnit']) -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding create OU delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: DeleteChildUsers method
-    Hidden [Boolean] DeleteChildComputers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLDeleteChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Computer -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding delete child computers delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: DeleteChildContacts method
-    Hidden [Boolean] DeleteChildContacts() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLDeleteChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Contact -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding delete child contacts delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: DeleteChildGroups method
-    Hidden [Boolean] DeleteChildGroups() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLDeleteChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Group -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding delete child groups delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: DeleteChildUsers method
-    Hidden [Boolean] DeleteChildUsers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLDeleteChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName User -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding delete child users delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: CreateDeleteOUs method
-    Hidden [Boolean] DeleteOUs() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate delete  OU
-        Try {
-            Add-DSACLDeleteChild -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeGuid ($this.guidMap['OrganizationalUnit']) -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding delete OU delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: DomainJoinComputer method
-    Hidden [Boolean] DomainJoinComputer() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLJoinDomain -TargetDN $this.ouDN -DelegateDN $this.identityDN -AllowCreate -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding join domain delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: EnableDisableComputers method
-    Hidden [Boolean] EnableDisableComputers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            # Add-DSACLWriteAccountRestrictions -TargetDN <String> -DelegateDN <String> -ObjectTypeName <String> -AccessType <AccessControlType> [-NoInheritance] [<CommonParameters>]
-            Add-DSACLWriteAccountRestrictions -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Computer -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding enable disable users delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: EnableDisableUsers method
-    Hidden [Boolean] EnableDisableUsers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            # Add-DSACLWriteAccountRestrictions -TargetDN <String> -DelegateDN <String> -ObjectTypeName <String> -AccessType <AccessControlType> [-NoInheritance] [<CommonParameters>]
-            Add-DSACLWriteAccountRestrictions -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName User -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding enable disable users delegation. Error message is " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: FullControlComputers method
-    Hidden [Boolean] FullControlComputers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLFullControl -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Computer -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding full control computers delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: FullControlContacts method
-    Hidden [Boolean] FullControlContacts() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLFullControl -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Contact -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding full control contacts delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: FullControlGroup method
-    Hidden [Boolean] FullControlGroups() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLFullControl -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName Group -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding full control groups delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: FullControlUsers method
-    Hidden [Boolean] FullControlUsers() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLFullControl -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName User -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding full control users delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: FullControlUsers method
-    Hidden [Boolean] FullControlOUs() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLFullControl -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeGuid ($this.guidMap['OrganizationalUnit']) -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding full control organizational units delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: LinkGPO method
-    Hidden [Boolean] LinkGPO() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLLinkGPO -TargetDN $this.ouDN -DelegateDN $this.identityDN -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding link GPO delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: ModifyGroupMembership method
-    Hidden [Boolean] ModifyGroupMembership() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLManageGroupMember -TargetDN $this.ouDN -DelegateDN $this.identityDN -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding modify group membership delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: ReadBitLockerRecovery method
-    Hidden [Boolean] ReadBitLockerRecovery() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Set parameters
-        [Hashtable] $Parameters = @{
-            TargetDN              = $this.ouDN
-            DelegatDN             = $this.identityDN
-            ActiveDirectoryRights = [System.DirectoryServices.ActiveDirectoryRights]"ReadProperty,ExtendedRight"
-            AccessControlType     = [System.Security.AccessControl.AccessControlType]"Allow"
-            ObjectType            = [Guid]"00000000-0000-0000-0000-000000000000"
-            InheritanceType       = [System.DirectoryServices.ActiveDirectorySecurityInheritance]"All"
-            InheritedObjectType   = [Guid]$this.guidMap["msFVE-RecoveryInformation"]
-        }
-        # Try to delegate
-        Try {
-            Add-DSACLCustom @Parameters -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding read bitlocker recovery information delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: Reset password method
-    Hidden [Boolean] ResetUserPasswords() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to delegate
-        Try {
-            Add-DSACLResetPassword -TargetDN $this.ouDN -DelegateDN $this.identityDN -ObjectTypeName User -AccessType Allow -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error adding reset password delegation. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
+        # Grant the permission
+        & $Command @Parameters -ErrorAction Stop | Out-Null
     }
 }
 
-Class GPOPermissions {
-    # PROPERTIES: Booleans
-    [Boolean] $Success   = $false
-    [Boolean] $Validates = $false
-    # PROPERTIES: Strings
-    [String] $Description = $null
-    [String] $gpoName     = $null
-    [String] $Group       = $null
-    [String] $Permission  = $null
-    # PROPERTIES: PSCustomObjects
-    [PSCustomObject] $Permissions = [PSCustomObject]@{
-        GpoRead  = "Allows reading a named GPO"
-        GpoApply = "placeholder"
-        GpoEdit  = "Allows editing a named GPO"
-        GpoEditDeleteModifySecurity = "placeholder"
-    }
-    # PROPERTIES: String lists
-    [System.Collections.Generic.List[String]] $Messages = @()
+# GPOPermission class
+Class GPOPermission : OZOPermission {
+    # PROPERTIES: Static string arrays
+    Static [String[]] $Catalogue = @("GpoRead","GpoApply","GpoEdit","GpoEditDeleteModifySecurity")
     # METHODS: Constructor method
-    GPOPermissions($gpoName,$group,$permission) {
+    GPOPermission([String]$gpoName,[String]$Group,[String]$Permission) {
         # Set properties
-        $this.gpoName     = $gpoName
-        $this.Group       = $group
-        $this.Permission  = $permission
-        $this.Description = ($this.Permission + " for " + $Group + " on " + $gpoName)
-        # Determine if the GPO permissions validate
-        If ($this.ValidateGPOPermission() -eq $true) {
-            # GPO permissions validate
-            $this.Validates = $true
-            $this.Success   = $this.SetGPOPermission()
-        } Else {
-            # GPO permissions do not validate
-            $this.Messages.Add("GPO permission does not validate")
-            $this.Validates = $false
-        }
+        $this.Type        = "GPO permission"
+        $this.Target      = $gpoName
+        $this.Identity    = $Group
+        $this.Permission  = $Permission
+        $this.Description = ($Permission + " for " + $Group + " on " + $gpoName)
     }
-    # METHODS: ValidateGPOPermission method
-    Hidden [Boolean] ValidateGPOPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Determine if gpoName is null or empty
-        If ([String]::IsNullOrEmpty($this.gpoName)) {
-            # gpoName is null or empty
+    # METHODS: Validate method
+    Hidden [Boolean] Validate() {
+        # Control variable; check the group
+        [Boolean] $Return = $this.ValidateAccount("Group")
+        # Determine if the GPO name is null or empty
+        If ([String]::IsNullOrEmpty($this.Target)) {
+            # GPO name is null or empty
             $this.Messages.Add("GpoName cannot be empty or null")
             $Return = $false
         } Else {
-            # gpoName is not null or empty; try to get the GPO
+            # GPO name is not null or empty; try to get the GPO
             Try {
-                Get-GPO -Name $this.gpoName -ErrorAction Stop
-                # Success
+                # Determine if no GPO was found
+                If ($null -eq (Get-GPO -Name $this.Target -ErrorAction Stop)) {
+                    # No GPO was found
+                    $this.Messages.Add("GPO does not exist in AD")
+                    $Return = $false
+                }
             } Catch {
                 # Failure
-                $this.Messages.Add("GPO does not exist in AD")
-                $Return = $false
-            }
-        }
-        # Determine if Group is null or empty
-        If ([String]::IsNullOrEmpty($this.Group)) {
-            # Group is null or empty
-            $this.Messages.Add("Group cannot be empty or null")
-            $Return = $false
-        } Else {
-            # Group is not null or empty; try to get the group
-            Try {
-                Get-ADObject -Filter {SamAccountName -eq $this.Group} -ErrorAction Stop
-                # Success
-            } Catch {
-                # Failure
-                $this.Messages.Add("Group does not exist in AD")
+                $this.Messages.Add("GPO does not exist in AD. Error message is: " + $_)
                 $Return = $false
             }
         }
@@ -867,286 +782,164 @@ Class GPOPermissions {
             # Permission is null or empty
             $this.Messages.Add("Permission cannot be empty or null")
             $Return = $false
-        } Else {
-            # Permission is not null or empty; detemine if Permissions exists in the Permissions object
-            If (($this.Permissions.PSObject.Properties -Match $this.Permission) -eq $false) {
-                # Permission does not exist in Permisssions object
-                $this.Messages.Add("Permission is not handled")
-                $Return = $false
-            }
-        }
-        # Return
-        return $Return
-    }
-    # METHODS: GpoEdit method
-    Hidden [Boolean] SetGPOPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to set GPO permission
-        Try {
-            Set-GPPermission -Name $this.gpoName -TargetName $this.Group -TargetType Group -PermissionLevel $this.Permission -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add("Error setting GPO permission")
+        # ElseIf determine if the permission is not in the catalogue
+        } ElseIf ([GPOPermission]::Catalogue -NotContains $this.Permission) {
+            # Permission is not in the catalogue
+            $this.Messages.Add("Permission is not handled")
             $Return = $false
         }
         # Return
         return $Return
     }
+    # METHODS: Grant method
+    Hidden [Void] Grant() {
+        # Grant the permission; -Confirm:$false because Run has already asked
+        Set-GPPermission -Name $this.Target -TargetName $this.Identity -TargetType Group -PermissionLevel $this.Permission -Confirm:$false -ErrorAction Stop | Out-Null
+    }
 }
 
-Class DFSNRootPermissions {
-    # PROPERTIES: Booleans
-    [Boolean] $Success   = $false
-    [Boolean] $Validates = $false
-    # PROPERTIES: Strings
-    [String] $Description = $null
-    [String] $dfsnRoot    = $null
-    [String] $Identity    = $null
-    # PROPERTIES: String lists
-    [System.Collections.Generic.List[String]] $Messages = @()
+# DFSNRootPermission class
+Class DFSNRootPermission : OZOPermission {
     # METHODS: Constructor method
-    DFSNRootPermissions($dfsnRoot,$identity) {
+    DFSNRootPermission([String]$dfsnRoot,[String]$Identity) {
         # Set properties
-        $this.dfsnRoot = $dfsnRoot
-        $this.Identity = $identity
-        $this.Description = ("Permission for " + $this.Identity + " on " + $this.dfsnRoot)
-        # Determine if the DFSN root permission validates
-        If ($this.ValidateDFSNRootPermission() -eq $true) {
-            # DFSN root permission validates
-            $this.Validates = $true
-            # Call SetDFSNRootPermission to set Success
-            $this.Success = $this.SetDFSNRootPermission()
-        } Else {
-            # DFSN root permission does not validate
-            $this.Messages.Add("DFSN root permission does not validate.")
-            $this.Validates = $false
-        }
+        $this.Type        = "DFSN root permission"
+        $this.Target      = $dfsnRoot
+        $this.Identity    = $Identity
+        $this.Description = ("Permission for " + $Identity + " on " + $dfsnRoot)
     }
-    # METHODS: ValidateDFSNPermission method
-    Hidden [Boolean] ValidateDFSNRootPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Determine if dfsnRoot is null or empty
-        If ([String]::IsNullOrEmpty($this.dfsnRoot)) {
-            # dfsnRoot is null or empty
+    # METHODS: Validate method
+    Hidden [Boolean] Validate() {
+        # Control variable; check the identity
+        [Boolean] $Return = $this.ValidateAccount("Identity")
+        # Determine if the root is null or empty
+        If ([String]::IsNullOrEmpty($this.Target)) {
+            # Root is null or empty
             $this.Messages.Add("DFSNRoot cannot be empty or null")
             $Return = $false
         } Else {
-            # dfsnRoot is not null or empty; try to get the DFSN root
+            # Root is not null or empty; try to get it
             Try {
-                Get-DfsnRoot -Path $this.dfsnRoot -ErrorAction Stop
-                # Success
+                # Determine if no root was found
+                If ($null -eq (Get-DfsnRoot -Path $this.Target -ErrorAction Stop)) {
+                    # No root was found
+                    $this.Messages.Add("DFSN root does not exist in DFS")
+                    $Return = $false
+                }
             } Catch {
                 # Failure
-                $this.Messages.Add(("DFSN root does not exist in DFS. Error message is: " + $_))
-                $Return = $false
-            }
-        }
-        # Determine if Identity is null or empty
-        If ([String]::IsNullOrEmpty($this.Identity)) {
-            # Identity is null or empty
-            $this.Messages.Add("Identity cannot be empty or null")
-            $Return = $false
-        } Else {
-            # Identity is not null or empty; try to get the object
-            Try {
-                Get-ADObject -Filter {SamAccountName -eq $this.Identity} -ErrorAction Stop
-                # Success
-            } Catch {
-                # Failure
-                $this.Messages.Add("Identity does not exist in AD")
+                $this.Messages.Add("DFSN root does not exist in DFS. Error message is: " + $_)
                 $Return = $false
             }
         }
         # Return
         return $Return
     }
-    # METHODS: SetDFSNPermission
-    Hidden [Boolean] SetDFSNRootPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to set the DFSN root permission
-        Try {
-            Set-DfsnRoot -GrantAdminAccounts $this.Identity -Path $this.dfsnRoot -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add(("Error setting DFSN root permission. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }   
+    # METHODS: Grant method
+    Hidden [Void] Grant() {
+        # Grant the permission; -Confirm:$false because Run has already asked
+        Set-DfsnRoot -GrantAdminAccounts $this.Identity -Path $this.Target -Confirm:$false -ErrorAction Stop | Out-Null
+    }
 }
 
-Class DFSNFolderPermissions {
-    # PROPERTIES: Booleans
-    [Boolean] $Success   = $false
-    [Boolean] $Validates = $false
-    # PROPERTIES: Strings
-    [String] $Description = $null
-    [String] $dfsnFolder  = $null
-    [String] $Identity    = $null
-    # PROPERTIES: String lists
-    [System.Collections.Generic.List[String]] $Messages = @()
+# DFSNFolderPermission class
+Class DFSNFolderPermission : OZOPermission {
     # METHODS: Constructor method
-    DFSNFolderPermissions($dfsnFolder,$identity) {
+    DFSNFolderPermission([String]$dfsnFolder,[String]$Identity) {
         # Set properties
-        $this.dfsnFolder  = $dfsnFolder
-        $this.Identity    = $identity
-        $this.Description = ("Permission for " + $this.Identity + " on " + $this.dfsnFolder)
-        # Determine if the DFSN folder permission validates
-        If ($this.ValidateDFSNFolderPermission() -eq $true) {
-            # DFSN folder permission validates
-            $this.Validates = $true
-            # Call SetDFSNFolderPermissions to set Success
-            $this.Success = $this.SetDFSNFolderPermission()
-        } Else {
-            # DFSN folder permission does not validate
-            $this.Messages.Add(("DFSN folder permission " + $this.Description + " does not validate"))
-            $this.Validates = $false
-        }
+        $this.Type        = "DFSN folder permission"
+        $this.Target      = $dfsnFolder
+        $this.Identity    = $Identity
+        $this.Description = ("Permission for " + $Identity + " on " + $dfsnFolder)
     }
-    # METHODS: ValidateDFSNPermission method
-    Hidden [Boolean] ValidateDFSNFolderPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Determine if dfsnFolder is null or empty
-        If ([String]::IsNullOrEmpty($this.dfsnFolder)) {
-            # dfsnFolder is null or ermpty
+    # METHODS: Validate method
+    Hidden [Boolean] Validate() {
+        # Control variable; check the identity
+        [Boolean] $Return = $this.ValidateAccount("Identity")
+        # Determine if the folder is null or empty
+        If ([String]::IsNullOrEmpty($this.Target)) {
+            # Folder is null or empty
             $this.Messages.Add("DFSNFolder cannot be empty or null")
             $Return = $false
         } Else {
-            # dfsnFolder is not null or empty; attempt to get the folder
+            # Folder is not null or empty; try to get it
             Try {
-                Get-DfsnFolder -Path $this.dfsnFolder -ErrorAction Stop
-                # Success
+                # Determine if no folder was found
+                If ($null -eq (Get-DfsnFolder -Path $this.Target -ErrorAction Stop)) {
+                    # No folder was found
+                    $this.Messages.Add("DFSN folder does not exist in DFS")
+                    $Return = $false
+                }
             } Catch {
                 # Failure
-                $this.Messages.Add(("DFSN folder does not exist in DFS. Error message is: " + $_))
-                $Return = $false
-            }
-        }
-        # Determine if Identity is null or empty
-        If ([String]::IsNullOrEmpty($this.Identity)) {
-            # Identity is null or empty
-            $this.Messages.Add("Identity cannot be empty or null")
-            $Return = $false
-        } Else {
-            # Identity is not null or empty
-            Try {
-                Get-ADObject -Filter {SamAccountName -eq $this.identity} -ErrorAction Stop
-                # Success
-            } Catch {
-                # Failure
-                $this.Messages.Add("Identity does not exist in AD")
+                $this.Messages.Add("DFSN folder does not exist in DFS. Error message is: " + $_)
                 $Return = $false
             }
         }
         # Return
         return $Return
     }
-    # METHODS: SetDFSNPermission
-    Hidden [Boolean] SetDFSNFolderPermission() {
-        # Control variable
-        $Return = $true
-        # Try to grant the DFSN folder permission
-        Try {
-            Grant-DfsnAccess -Path $this.dfsnFolder -AccountName $this.Identity -ErrorAction Stop
-            # Success
-        } Catch {
-            $this.Messages.Add(("Error setting DFSN folder permission. Error message is: " + $_))
-            $Return = $false
-        }
-        # Return
-        return $Return
-    }   
+    # METHODS: Grant method
+    Hidden [Void] Grant() {
+        # Grant the permission; -Confirm:$false because Run has already asked
+        Grant-DfsnAccess -Path $this.Target -AccountName $this.Identity -Confirm:$false -ErrorAction Stop | Out-Null
+    }
 }
 
-Class DFSRPermissions {
-    # PROPERTIES: Booleans
-    [Boolean] $Success   = $false
-    [Boolean] $Validates = $false
-    # PROPERTIES: Strings
-    [String] $Description = $null
-    [String] $dfsrGroup   = $null
-    [String] $Identity    = $null
-    # PROPERTIES: String lists
-    [System.Collections.Generic.List[String]] $Messages = @()
+# DFSRPermission class
+Class DFSRPermission : OZOPermission {
     # METHODS: Constructor method
-    DFSRPermissions($dfsrGroup,$identity) {
-        $this.dfsrGroup   = $dfsrGroup
-        $this.identity    = $identity
-        $this.Description = ("Permission for " + $this.Identity + " to " + $this.dfsrGroup)
-        # Determine if the DFSR permission validates
-        If ($this.ValidateDFSRPermission() -eq $true) {
-            # DFSR permission validates
-            $this.Validates = $true
-            # Call SetDFSRPermission to set Success
-            $this.Success = $this.SetDFSRPermission()
-        } Else {
-            # DFSR permission does not validate
-            $this.Messages.Add("Permission does not validate")
-            $this.Validates = $false
-        }
+    DFSRPermission([String]$dfsrGroup,[String]$Identity) {
+        # Set properties
+        $this.Type        = "DFSR permission"
+        $this.Target      = $dfsrGroup
+        $this.Identity    = $Identity
+        $this.Description = ("Permission for " + $Identity + " to " + $dfsrGroup)
     }
-    # METHODS: ValidateDFSRPermission method
-    Hidden [Boolean] ValidateDFSRPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Determine if dfsrGroup is null or empty
-        If ([String]::IsNullOrEmpty($this.dfsrGroup)) {
-            # dfsrGroup is null or empty
+    # METHODS: Validate method
+    Hidden [Boolean] Validate() {
+        # Control variable; check the identity
+        [Boolean] $Return = $this.ValidateAccount("Identity")
+        # Determine if the replication group is null or empty
+        If ([String]::IsNullOrEmpty($this.Target)) {
+            # Replication group is null or empty
             $this.Messages.Add("DFSRGroup cannot be empty or null")
             $Return = $false
         } Else {
-            # dfsrGroup is not null or empty; try to get replication grpu
+            # Replication group is not null or empty; try to get it
             Try {
-                Get-DfsReplicationGroup -GroupName $this.dfsrGroup -ErrorAction Stop
-                # Success
+                # Determine if no replication group was found
+                If ($null -eq (Get-DfsReplicationGroup -GroupName $this.Target -ErrorAction Stop)) {
+                    # No replication group was found
+                    $this.Messages.Add("DFSR group does not exist in DFS")
+                    $Return = $false
+                }
             } Catch {
                 # Failure
-                $this.Messages.Add("DFSR group does not exist in DFS")
+                $this.Messages.Add("DFSR group does not exist in DFS. Error message is: " + $_)
                 $Return = $false
             }
-        }
-        # Determine if Identity is null or empty
-        If ([String]::IsNullOrEmpty($this.Identity)) {
-            # Identity is null or empty
-            $this.Messages.Add("Identity cannot be empty or null")
-            $Return = $false
-        } Else {
-            # Identity is not null or empty; attempt to get the object
-            Try {
-                Get-ADObject -Filter {SamAccountName -eq $this.Identity} -ErrorAction Stop
-                # Success
-            } Catch {
-                # Failure
-                $this.Messages.Add("Identity does not exist in AD")
-                $Return = $false
-            }
-        }
-        return $Return
-    }
-    # METHODS: SetDFSRPermission method
-    Hidden [Boolean] SetDFSRPermission() {
-        # Control variable
-        [Boolean] $Return = $true
-        # Try to grant permission
-        Try {
-            Grant-DfsrDelegation -GroupName $this.dfsrGroup -AccountName $this.identity -ErrorAction Stop
-            # Success
-        } Catch {
-            # Failure
-            $this.Messages.Add("Error setting DFSR permission")
-            $Return = $false
         }
         # Return
         return $Return
-    }   
+    }
+    # METHODS: Grant method
+    Hidden [Void] Grant() {
+        # Grant the permission; -Force and -Confirm:$false because Run has already asked
+        Grant-DfsrDelegation -GroupName $this.Target -AccountName $this.Identity -Force -Confirm:$false -ErrorAction Stop | Out-Null
+    }
 }
 
 # MAIN
-[Main]::new($Configuration,$OutDir) | Out-Null
+# Create an OZOMain object; the constructor runs the whole process
+[OZOMain] $ozoMain = [OZOMain]::new($Configuration,$PSScriptRoot,$OutDir,$PSCmdlet)
+# Determine if the operator wants the results on the pipeline
+If ($PassThru -eq $true) {
+    # Operator wants the results; write them
+    $ozoMain.GetResults()
+}
+# Determine if the process failed
+If ($ozoMain.Success -eq $false) {
+    # Process failed; exit with a non-zero code so callers such as scheduled tasks can detect the failure
+    exit 1
+}

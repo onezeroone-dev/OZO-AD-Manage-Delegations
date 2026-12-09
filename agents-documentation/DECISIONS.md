@@ -9,3 +9,49 @@ supersedes the old one, and note that in the old entry.
 - **Alternatives:** Working on `main`, or a dedicated `onboarding` branch.
 - **Why:** Decided by the human 2026-12-04. Keeps `main` matching what's released while agents add documentation and, later, tests and fixes. The human squash-merges into `main`.
 - **Revisit if:** The human sets up a different branching model for this repo.
+
+## D2: Scope of 1.0.0 (2026-12-09)
+
+- **Decision (the human):** implement everything in the plan and release **1.0.0**;
+  exit 1 on any failure; the example stops granting delegates control of the two
+  default domain policies. The consultant works independently and decides details.
+- **Common design (both AD scripts, the consultant):**
+  - Follow OZO-PowerShell-Script-Template: header, licence notice, strict mode,
+    `OZOMain` taking the script's `$PSCmdlet`, a `Success` property, `exit 1`.
+  - `-WhatIf`/`-Confirm`: our own `ShouldProcess` around every change and the
+    Excel report. Default `ConfirmImpact`, never `High`: prompts would stall
+    unattended runs. Under `-WhatIf` the checks still run and each row's message
+    says it would be done.
+  - Exit 1 when the configuration or environment is invalid, any row fails, or
+    the report can't be written. "Already exists; skipping" is success. One
+    bad row never stops the others, and the report is always written.
+  - New opt-in `-PassThru` writes the result objects to the pipeline.
+  - `#Requires` lists every module used and nothing else; modules on the
+    Gallery stay out of `.EXTERNALMODULEDEPENDENCIES` (it makes
+    `Install-Script` skip them), RSAT modules (not on the Gallery) go in it.
+    Minimum versions (`ModuleVersion`, so newer is
+    fine; the human, 2026-12-09): OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0,
+    OZOLogger 1.2.1, ImportExcel 7.8.10, DSACL 1.0.0. RSAT modules carry no
+    version.
+  - Existing JSON configurations and parameters keep working.
+  - Pester suite: `Tests/Unit` + `Tests/Invoke-UnitTests.ps1` (model:
+    OZO-Lab-Create-VMs), passing on PowerShell 7 and 5.1 without RSAT, each bug
+    with a test that fails on the 0.0.2 code.
+- **This script:**
+  - **Verified 2026-12-09:** DSACL 1.0.0's `Add-DSACL*` functions have no
+    `ShouldProcess` and write through .NET `CommitChanges()`, so `-WhatIf`
+    changed ACLs for real. The permission check accepts any name (reproduced
+    on 5.1 and 7). On the lab DC, `-Filter {SamAccountName -eq $this.Identity}`
+    **does** work (the plan's hypothesis is wrong); "not found" still isn't
+    caught by the GPO and DFS validators. DFSN cmdlets are script functions,
+    so they don't inherit `-WhatIf` from a script either.
+  - The default configuration is `ozo-ad-manage-delegations.json`. When
+    `-Configuration` isn't given and only the old default,
+    `ad-create-delegations.json`, exists, use that and log a warning.
+  - The README's `DeleteChildUser` is accepted as an alias of `DeleteChildUsers`.
+    `DomainLeaveComputer` (never worked, undocumented) is removed.
+  - The schema map is built once in `OZOMain`; the unused extended-rights map
+    goes. Permission methods and report blocks become table-driven.
+  - Error messages keep the underlying error text (`SetGPOPermission` lost it).
+  - Not included: a remove or reconcile mode (the plan says ask first). The
+    script stays grant-only.

@@ -32,5 +32,5 @@ Agents who have worked on this project, with their role. Each handoff adds
 anyone new. Commela builds the credits in the repo's root README from this
 list, so keep it accurate and don't remove past contributors.
 
-- Claude (consultant): onboarding setup and coordination
-- Pshelly: PowerShell expert; onboarding plan
+- Claude (consultant): onboarding setup and coordination, lab runs
+- Pshelly: PowerShell expert; onboarding plan, the 1.0.0 rewrite and the test suite

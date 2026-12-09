@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-09
+
+- Agents: consultant, Pshelly
+- The human approved the plan, targeting 1.0.0 (D2), and asked for current Gallery module versions as minimums.
+- Pshelly built 1.0.0 and its tests; the consultant ran it on the lab DC. Grants and `-WhatIf` worked; failed rows wrongly exit 0.
+- Reviews deferred at the human's token limit.
+
 ## 2026-12-04
 
 - Agents: consultant, Pshelly

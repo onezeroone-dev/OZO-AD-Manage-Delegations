@@ -22,7 +22,7 @@
     ],
     "ADGPOPermissions":[
         {
-            "Description":"Grant GPO Edit, Delete, and Modify Security on all GPOs to the All GPO Delegates group",
+            "Description":"Grant GPO Edit, Delete, and Modify Security on all GPOs except the two default domain policies to the All GPO Delegates group",
             "GPONames":[
                 "Administration People Settings",
                 "Administration Servers Settings",
@@ -30,8 +30,6 @@
                 "All People Settings",
                 "All Servers Settings",
                 "All Workstations Settings",
-                "Default Domain Controllers Policy",
-                "Default Domain Policy",
                 "Development People Settings",
                 "Development Servers Settings",
                 "Development Workstations Settings",
