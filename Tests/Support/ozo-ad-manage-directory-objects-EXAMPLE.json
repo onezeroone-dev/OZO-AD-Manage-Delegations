@@ -1,0 +1,258 @@
+{
+    "ADComputers":[
+        {
+            "ComputerName":"client",
+            "Path":"OU=IT,OU=Workstations,DC=contoso,DC=com"
+        },
+        {
+            "ComputerName":"server",
+            "Path":"OU=IT,OU=Servers,DC=contoso,DC=com"
+        }
+    ],
+    "ADContacts":[
+        {
+            "FirstName":"Avery",
+            "LastName":"Example",
+            "EmailAddress":"aexample@contoso.com",
+            "Path":"OU=External Contacts,DC=contoso,DC=com",
+            "TelephoneNumber":"+1-206-555-0100"
+        }
+    ],
+    "ADDefaultObjectsOUs":{
+        "Groups":"OU=Domain Groups,DC=contoso,DC=com",
+        "Users":"OU=Domain Users,DC=contoso,DC=com"
+    },
+    "ADGroups":[
+        {
+            "Name":"DFS Delegates",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Groups Delegates",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT People Delegates",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Servers Delegates",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Servers Local Administrators",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Workstations Delegates",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Workstations Local Administrators",
+            "Path":"OU=Groups,OU=Privileged,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        },
+        {
+            "Name":"IT Share Modify",
+            "Path":"OU=IT,OU=Groups,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[
+                "IT Share Read"
+            ]
+        },
+        {
+            "Name":"IT Share Read",
+            "Path":"OU=IT,OU=Groups,DC=contoso,DC=com",
+            "Scope":1,
+            "Groups":[]
+        }
+    ],
+    "ADGroupPolicyObjects":[
+        {
+            "Name":"IT People Settings",
+            "Links":[
+                "OU=IT,OU=People,DC=contoso,DC=com"
+            ]
+        },
+        {
+            "Name":"IT Servers Settings",
+            "Links":[
+                "OU=IT,OU=Servers,DC=contoso,DC=com"
+            ]
+        },
+        {
+            "Name":"IT Workstations Settings",
+            "Links":[
+                "OU=IT,OU=Workstations,DC=contoso,DC=com"
+            ]
+        }
+    ],
+    "ADOrganizationalUnits":[
+        {
+            "Name":"Domain Groups",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Domain Users",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"External Contacts",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Groups",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Servers",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Workstations",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Service Accounts",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"People",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"IT",
+            "Path":"OU=Groups,DC=contoso,DC=com"
+        },
+        {
+            "Name":"IT",
+            "Path":"OU=People,DC=contoso,DC=com"
+        },
+        {
+            "Name":"IT",
+            "Path":"OU=Servers,DC=contoso,DC=com"
+        },
+        {
+            "Name":"IT",
+            "Path":"OU=Service Accounts,DC=contoso,DC=com"
+        },
+        {
+            "Name":"IT",
+            "Path":"OU=Workstations,DC=contoso,DC=com"
+        },
+        {
+            "Name":"Staging",
+            "Path":"OU=Workstations,DC=contoso,DC=com"
+        },
+        {
+            "Name":"Privileged",
+            "Path":"DC=contoso,DC=com"
+        },
+        {
+            "Name":"Accounts",
+            "Path":"OU=Privileged,DC=contoso,DC=com"
+        },
+        {
+            "Name":"Groups",
+            "Path":"OU=Privileged,DC=contoso,DC=com"
+        }
+    ],
+    "ADUserDefaults":{
+        "PasswordNeverExpires":false
+    },
+    "ADUsers":[
+        {
+            "Surname":"Martinez",
+            "GivenName":"Mae",
+            "Division":"IT",
+            "Title":"IT Director",
+            "EmployeeID":439938,
+            "SamAccountName":"mmartinez",
+            "Password":"",
+            "Path":"OU=IT,OU=People,DC=contoso,DC=com",
+            "Groups":[
+                "IT Share Modify"
+            ]
+        },
+        {
+            "Surname":"Hardy",
+            "GivenName":"Phillip",
+            "Division":"IT",
+            "Title":"IT Server Engineer",
+            "EmployeeID":372533,
+            "SamAccountName":"phardy",
+            "Password":"",
+            "Path":"OU=IT,OU=People,DC=contoso,DC=com",
+            "Groups":[
+                "IT Share Modify"
+            ]
+        },
+        {
+            "Surname":"Richards",
+            "GivenName":"Daryl",
+            "Division":"IT",
+            "Title":"IT Workstation Engineer",
+            "EmployeeID":232908,
+            "SamAccountName":"drichards",
+            "Password":"",
+            "Path":"OU=IT,OU=People,DC=contoso,DC=com",
+            "Groups":[
+                "IT Share Modify"
+            ]
+        },
+        {
+            "Surname":"Martinez (Admin)",
+            "GivenName":"Mae",
+            "SamAccountName":"adm-mmartinez",
+            "Password":"",
+            "Path":"OU=Accounts,OU=Privileged,DC=contoso,DC=com",
+            "Groups":[
+                "IT Groups Delegates"
+            ]
+        },
+        {
+            "Surname":"Hardy (Admin)",
+            "GivenName":"Phillip",
+            "SamAccountName":"adm-phardy",
+            "Password":"",
+            "Path":"OU=Accounts,OU=Privileged,DC=contoso,DC=com",
+            "Groups":[
+                "DFS Delegates",
+                "IT Servers Delegates",
+                "IT Servers Local Administrators"
+            ]
+        },
+        {
+            "Surname":"Richards (Admin)",
+            "GivenName":"Daryl",
+            "SamAccountName":"adm-drichards",
+            "Password":"",
+            "Path":"OU=Accounts,OU=Privileged,DC=contoso,DC=com",
+            "Groups":[
+                "IT People Delegates",
+                "IT Workstations Delegates",
+                "IT Workstations Local Administrators"
+            ]
+        },
+        {
+            "GivenName":"Backup Service",
+            "SamAccountName":"svc-backup",
+            "PasswordNeverExpires":true,
+            "Password":"",
+            "Path":"OU=Service Accounts,DC=contoso,DC=com"
+        }
+    ]
+}
