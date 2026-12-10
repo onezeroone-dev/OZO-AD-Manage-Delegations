@@ -18,10 +18,8 @@ None.
 
 1. Done 2026-12-10: merged and released on GitHub.
 2. Done 2026-12-10: published and verified.
-3. The human (PaulBlart and Lawra agree):
-   unlist 0.0.1, whose `-WhatIf` really changes permissions, and add to the
-   0.0.1 and 0.0.2 GitHub release notes: "Don't use this version: `-WhatIf`
-   really changes permissions. Use 1.0.0 or later."
+3. Done 2026-12-10: the human unlisted the old Gallery versions, and the
+   0.0.1 and 0.0.2 GitHub release notes carry a warning.
 4. OZO Lab raises its pins (the global project's `PINS.md`).
 
 ## Done but unverified
