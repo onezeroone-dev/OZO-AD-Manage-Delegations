@@ -2,13 +2,12 @@
 
 Last handoff: 2026-12-10
 
-**[1.0.0](https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/releases/tag/v1.0.0) is released on GitHub (2026-12-10) and on the Gallery, and the Gallery package is verified.** The human has answered every question
-and the changes are made (DECISIONS.md D5). Contesta: **green and sound,
-277/277** on PowerShell 7 and Windows PowerShell 5.1; one test and two
-assertions from her findings were added afterwards and pass on both (278 now).
-PaulBlart: code clear to release, permission table checked, and the fixes it
-asked for are in. Lawra: no blocker. The changes are proven on the lab DC
-([KNOWLEDGE.md](KNOWLEDGE.md), "Lab run 3").
+**[1.0.0](https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/releases/tag/v1.0.0) is released**, on GitHub and the PowerShell
+Gallery (2026-12-10). The Gallery package was verified against the tag. The old
+Gallery versions are unlisted, and the 0.0.1 and 0.0.2 GitHub release notes
+warn against using them. Contesta: green and sound, 277/277 on PowerShell 7
+and 5.1; one test and two assertions were added after her audit (278 now). This
+release cycle is finished.
 
 ## Blocker
 
@@ -16,11 +15,13 @@ None.
 
 ## Next steps
 
-1. Done 2026-12-10: merged and released on GitHub.
-2. Done 2026-12-10: published and verified.
-3. Done 2026-12-10: the human unlisted the old Gallery versions, and the
-   0.0.1 and 0.0.2 GitHub release notes carry a warning.
-4. OZO Lab raises its pins (the global project's `PINS.md`).
+1. Nothing is planned. At the next change, have Contesta audit the one test
+   added after her last run.
+
+OZO Lab is raising its pins to 1.0.0
+(`~/Git/Orchestrator/claude/global-projects/ozo-lab/PINS.md`); nothing to do
+here unless a lab build finds a bug.
+
 
 ## Done but unverified
 

@@ -12,6 +12,7 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` pending · `[-]` dropped
 - [x] **M2: Initial code review** (fixed and reviewed 2026-12-09): Pshelly's review grouped must fix / should fix / consider, followed by PaulBlart's security review. Plan section 2.
 - [x] **M3: Comments and documentation pass with Commela** (2026-12-09): plan section 3.
 - [x] **M4: Automated test suite**: 2026-12-09, 278 tests; Contesta: green and sound. Plan section 4.
+- [x] **M5: Release 1.0.0** (2026-12-10): GitHub and the PowerShell Gallery.
 
 ## Plan variants
 
