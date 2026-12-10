@@ -26,8 +26,8 @@ If ([String]::IsNullOrEmpty($env:OZO_TEST_SCRIPT) -eq $false) {
 $script:OZOFakesPath = (Join-Path -Path $PSScriptRoot -ChildPath "OZOFakes.psm1")
 # Set the fake modules, and the commands that each one exports
 $script:OZOFakeModules = [Ordered]@{
-    ActiveDirectory = @("Get-ADObject", "Get-Acl", "New-Object")
-    DFSN            = @("Get-DfsnRoot", "Get-DfsnFolder", "Set-DfsnRoot", "Grant-DfsnAccess")
+    ActiveDirectory = @("Get-ADDomain", "Get-ADObject", "Get-Acl", "New-Object")
+    DFSN            = @("Get-DfsnAccess", "Get-DfsnRoot", "Get-DfsnFolder", "Set-DfsnRoot", "Grant-DfsnAccess")
     DFSR            = @("Get-DfsReplicationGroup", "Grant-DfsrDelegation")
     DSACL           = @("Add-DSACLCreateChild", "Add-DSACLCustom", "Add-DSACLDeleteChild", "Add-DSACLFullControl", "Add-DSACLJoinDomain", "Add-DSACLLinkGPO", "Add-DSACLManageGroupMember", "Add-DSACLResetPassword", "Add-DSACLWriteAccountRestrictions")
     GroupPolicy     = @("Get-GPO", "Set-GPPermission")
@@ -42,7 +42,7 @@ $script:OZOFakeModules = [Ordered]@{
 Function Start-OZOTestProcess {
     <#
         .SYNOPSIS
-        Runs a script file in a new process of the same PowerShell edition, with the fake modules, and returns its exit code and output.
+        Runs a script file in a new process of the same PowerShell edition, with the fake modules, and returns its exit code and output. With no path, the process runs the commands in StandardInput.
     #>
 
     # Parameters
@@ -50,11 +50,12 @@ Function Start-OZOTestProcess {
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
     Param (
-        [Parameter(Mandatory = $true)][String]$Path,
+        [Parameter(Mandatory = $false)][String]$Path,
         [Parameter(Mandatory = $false)][String[]]$ArgumentList = @(),
         [Parameter(Mandatory = $true)][String]$LogPath,
         [Parameter(Mandatory = $true)][String]$StatePath,
         [Parameter(Mandatory = $true)][String]$WorkingDirectory,
+        [Parameter(Mandatory = $false)][String[]]$HostArgumentList = @(),
         [Parameter(Mandatory = $false)][String]$StandardInput = ""
     )
     # Set the module path: the fakes first, then PowerShell's own folders; PowerShell 7 puts its user and Program Files folders first unless they are listed
@@ -67,7 +68,7 @@ Function Start-OZOTestProcess {
     # Set up the process
     $StartInfo = New-Object -TypeName System.Diagnostics.ProcessStartInfo
     $StartInfo.FileName = (Get-Process -Id $PID).Path
-    $StartInfo.Arguments = ((@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Path) + $ArgumentList | ForEach-Object { '"' + $_ + '"' }) -join " ")
+    $StartInfo.Arguments = ((@("-NoProfile", "-ExecutionPolicy", "Bypass") + $HostArgumentList + $(If ([String]::IsNullOrEmpty($Path)) { @("-Command", "-") } Else { @("-File", $Path) }) + $ArgumentList | ForEach-Object { '"' + $_ + '"' }) -join " ")
     $StartInfo.WorkingDirectory = $WorkingDirectory
     $StartInfo.UseShellExecute = $false
     $StartInfo.CreateNoWindow = $true
@@ -140,13 +141,15 @@ Function Invoke-OZOScriptUnderTest {
         .SYNOPSIS
         Runs the script in a child process against a fake domain, and returns what it did.
         .DESCRIPTION
-        Returns an object with the properties ExitCode, StdOut, StdErr, Changes (every call that would change the domain), Lookups, Log (messages), Sheets (worksheets) and, with PassThru, Results.
+        Returns an object with the properties ExitCode, StdOut, StdErr, Records (everything the fakes recorded, in order), Changes (every call that would change the domain), Lookups, Log (messages), Sheets (worksheets) and, with PassThru, Results.
         .PARAMETER Configuration
-        Specifies the configuration, as an object that is converted to JSON, or as JSON text. Omit it to run the script without its Configuration parameter.
+        Specifies the configuration, as an object that is converted to JSON, as JSON text, or as the bytes of the file. Omit it to run the script without its Configuration parameter.
         .PARAMETER State
         Specifies the state of the fake domain; see OZOFakes.psm1.
         .PARAMETER ArgumentList
         Specifies more arguments for the script, such as -WhatIf.
+        .PARAMETER HostArgumentList
+        Specifies more arguments for PowerShell itself, such as -NoExit.
         .PARAMETER PassThru
         Runs the script with its PassThru parameter and returns its output in Results.
         .PARAMETER ScriptFolderFiles
@@ -162,6 +165,7 @@ Function Invoke-OZOScriptUnderTest {
         [Parameter(Mandatory = $false)]$Configuration,
         [Parameter(Mandatory = $false)][Hashtable]$State = @{},
         [Parameter(Mandatory = $false)][String[]]$ArgumentList = @(),
+        [Parameter(Mandatory = $false)][String[]]$HostArgumentList = @(),
         [Parameter(Mandatory = $false)][Switch]$PassThru,
         [Parameter(Mandatory = $false)][Hashtable]$ScriptFolderFiles,
         [Parameter(Mandatory = $false)][String]$StandardInput = ""
@@ -185,8 +189,8 @@ Function Invoke-OZOScriptUnderTest {
     $Arguments = @($ArgumentList)
     If ($PSBoundParameters.ContainsKey("Configuration")) {
         $ConfigurationPath = Join-Path -Path $Folder -ChildPath "configuration.json"
-        $Text = If ($Configuration -is [String]) { $Configuration } Else { $Configuration | ConvertTo-Json -Depth 5 }
-        Set-Content -LiteralPath $ConfigurationPath -Value $Text -Encoding Ascii
+        $Text = If ($Configuration -is [String] -or $Configuration -is [Byte[]]) { $Configuration } Else { $Configuration | ConvertTo-Json -Depth 5 }
+        If ($Configuration -is [Byte[]]) { [System.IO.File]::WriteAllBytes($ConfigurationPath, $Configuration) } Else { Set-Content -LiteralPath $ConfigurationPath -Value $Text -Encoding Ascii }
         $Arguments += @("-Configuration", $ConfigurationPath)
     }
     # Determine if the results are wanted
@@ -203,10 +207,10 @@ Function Invoke-OZOScriptUnderTest {
         $ScriptPath = $Wrapper
     }
     # Run the script
-    $Run = Start-OZOTestProcess -Path $ScriptPath -ArgumentList $Arguments -LogPath $LogPath -StatePath $StatePath -WorkingDirectory $WorkFolder -StandardInput $StandardInput
+    $Run = Start-OZOTestProcess -Path $ScriptPath -ArgumentList $Arguments -LogPath $LogPath -StatePath $StatePath -WorkingDirectory $WorkFolder -HostArgumentList $HostArgumentList -StandardInput $StandardInput
     # Read the records
     $Records = @()
-    If ((Test-Path -LiteralPath $LogPath) -eq $true) { $Records = @(Get-Content -LiteralPath $LogPath | ForEach-Object { $_ | ConvertFrom-Json }) }
+    If ((Test-Path -LiteralPath $LogPath) -eq $true) { $Records = @(Get-Content -LiteralPath $LogPath -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json }) }
     # Turn the rows of each worksheet, recorded as one line of JSON each, back into objects; Windows PowerShell 5.1 would change the shape of an array
     ForEach ($Record in @($Records | Where-Object { $_.Kind -eq "Sheet" })) { $Record.Data.Rows = @($Record.Data.Rows -split "`n" | Where-Object { $_ -ne "" } | ForEach-Object { $_ | ConvertFrom-Json }) }
     # Return
@@ -214,6 +218,7 @@ Function Invoke-OZOScriptUnderTest {
         ExitCode = $Run.ExitCode
         StdOut   = $Run.StdOut
         StdErr   = $Run.StdErr
+        Records  = $Records
         Changes  = @($Records | Where-Object { $_.Kind -eq "Change" })
         Lookups  = @($Records | Where-Object { $_.Kind -eq "Lookup" })
         Log      = @($Records | Where-Object { $_.Kind -eq "Log" } | ForEach-Object { [PSCustomObject]@{ Level = $_.Name; Message = $_.Data.Message } })

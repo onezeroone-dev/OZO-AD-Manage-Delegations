@@ -11,7 +11,7 @@ BeforeAll {
 
 Describe "Test safety" {
     It "fakes every command that the script calls, except ones that are known to be harmless" {
-        $Harmless = @("ConvertFrom-Json", "ForEach-Object", "Format-Table", "Get-Content", "Get-Location", "Join-Path", "Out-Host", "Out-Null", "Resolve-Path", "Select-Object", "Set-StrictMode", "Test-Path", "Where-Object")
+        $Harmless = @("ForEach-Object", "Format-Table", "Get-Command", "Get-Content", "Get-Location", "Join-Path", "Out-Host", "Out-Null", "Resolve-Path", "Select-Object", "Set-StrictMode", "Split-Path", "Test-Path", "Where-Object")
         $Fakes = @($script:OZOFakeModules.Values | ForEach-Object { $_ })
         # Get the commands that are called by name
         $Names = @($script:Commands | ForEach-Object { $_.GetCommandName() } | Where-Object { $null -ne $_ } | Sort-Object -Unique)
@@ -79,9 +79,9 @@ Describe "Script file" {
         $Parent.Clauses[0].Item2.Extent.EndOffset | Should -BeGreaterThan $Calls[0].Extent.EndOffset
     }
     It "passes -ErrorAction Stop to every call that looks up or changes the domain or writes the report" {
-        $Checked = @("Get-ADObject", "Get-Acl", "Get-GPO", "Get-DfsnRoot", "Get-DfsnFolder", "Get-DfsReplicationGroup", "Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation", "New-OZOADGuidMap", "Export-Excel")
+        $Checked = @("Get-ADDomain", "Get-ADObject", "Get-Acl", "Get-GPO", "Get-DfsnAccess", "Get-DfsnRoot", "Get-DfsnFolder", "Get-DfsReplicationGroup", "Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation", "New-OZOADGuidMap", "Export-Excel")
         $Calls = @($script:Commands | Where-Object { $Checked -contains $_.GetCommandName() -or $null -eq $_.GetCommandName() })
-        $Calls.Count | Should -Be 13
+        $Calls.Count | Should -Be 15
         ForEach ($Call in $Calls) { $Call.Extent.Text | Should -Match '-ErrorAction Stop' }
     }
 }

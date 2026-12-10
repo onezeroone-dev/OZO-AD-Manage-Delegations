@@ -95,6 +95,25 @@ Describe "OU delegations" {
         $Run.ExitCode | Should -Be 1
         (Get-OZOTestRows -Run $Run).Messages | Should -Match "Unable to contact the server"
     }
+    It "grants on an OU whose name contains a comma or brackets (<_>)" -ForEach @('OU=Sales\, EMEA,DC=contoso,DC=com', 'OU=Lab [1],DC=contoso,DC=com') {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs $_)
+        (Get-OZOTestRows -Run $Run).Messages | Should -BeNullOrEmpty
+        $Run.Changes.Count | Should -Be 1
+        $Run.Changes[0].Data.TargetDN | Should -BeExactly $_
+        $Run.ExitCode | Should -Be 0
+    }
+    It "rejects an OU whose security descriptor can't be read" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation) -State @{ HiddenTargets = @("OU=A,DC=contoso,DC=com") }
+        (Get-OZOTestRows -Run $Run).Messages | Should -Match "Unable to obtain ACL for OU=A,DC=contoso,DC=com"
+        $Run.Changes.Count | Should -Be 0
+        $Run.ExitCode | Should -Be 1
+    }
+    It "rejects an OU that isn't a distinguished name, because DSACL can't use it" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "8c8d4d3f-3a5c-4b0e-9d0f-6f1c2f0d9a11")
+        (Get-OZOTestRows -Run $Run).Messages | Should -Match "not a distinguished name"
+        $Run.Changes.Count | Should -Be 0
+        $Run.ExitCode | Should -Be 1
+    }
     It "doesn't accept a well-known principal that has no distinguished name" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Identities "Authenticated Users") -State @{ WellKnown = @("Authenticated Users") }
         $Run.Changes.Count | Should -Be 0
@@ -131,15 +150,15 @@ Describe "GPO and DFS permissions" {
         $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @($_) }) }
         $Run.Changes.Count | Should -Be 1
         $Run.Changes[0].Name | Should -Be "Set-GPPermission"
-        Get-ChangeText -Change $Run.Changes[0] -Except "Confirm" | Should -Be ("Name=Test GPO; PermissionLevel=" + $_ + "; TargetName=Delegates; TargetType=Group")
+        Get-ChangeText -Change $Run.Changes[0] -Except "Confirm" | Should -Be ("Name=Test GPO; PermissionLevel=" + $_ + "; TargetName=CONTOSO\Delegates; TargetType=Group")
         $Run.ExitCode | Should -Be 0
     }
     It "makes exactly the expected calls for DFS" {
         $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType
         $Run.Changes.Name | Should -Be @("Add-DSACLFullControl", "Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation")
-        Get-ChangeText -Change $Run.Changes[2] -Except "Confirm" | Should -Be "GrantAdminAccounts=Delegates; Path=\\contoso.com\Root"
-        Get-ChangeText -Change $Run.Changes[3] -Except "Confirm" | Should -Be "AccountName=Delegates; Path=\\contoso.com\Root\Folder"
-        Get-ChangeText -Change $Run.Changes[4] -Except "Confirm", "Force" | Should -Be "AccountName=Delegates; GroupName=RG1"
+        Get-ChangeText -Change $Run.Changes[2] -Except "Confirm" | Should -Be "GrantAdminAccounts=CONTOSO\Delegates; Path=\\contoso.com\Root"
+        Get-ChangeText -Change $Run.Changes[3] -Except "Confirm" | Should -Be "AccountName=CONTOSO\Delegates; Path=\\contoso.com\Root\Folder"
+        Get-ChangeText -Change $Run.Changes[4] -Except "Confirm", "Force" | Should -Be "AccountName=CONTOSO\Delegates; GroupName=RG1"
         $Run.ExitCode | Should -Be 0
     }
     It "rejects the unknown GPO permission '<_>' without calling Set-GPPermission" -ForEach @("GpoNoSuch", "None", "GpoCustom", "Gpo") {
@@ -225,6 +244,36 @@ Describe "-WhatIf and -Confirm" {
         $Rows[1].Messages | Should -Match "Declined"
         $Run.ExitCode | Should -Be 0
     }
+    It "grants nothing and writes no report when every prompt is answered <Case>" -ForEach @(@{ Case = "No"; Answers = "N`r`nN`r`nN`r`nN`r`nN`r`nN`r`n" }, @{ Case = "No to All"; Answers = "L`r`n" }) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-Confirm" -StandardInput $Answers
+        $Run.Changes.Count | Should -Be 0
+        $Run.Sheets.Count | Should -Be 0
+        $Run.ExitCode | Should -Be 0
+        $Run.Log[-1].Message | Should -Be "Process complete."
+    }
+    It "grants what is confirmed, and writes no report when that is declined" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-Confirm" -StandardInput "N`r`nY`r`nN`r`nN`r`nY`r`nN`r`n"
+        $Run.Changes.Name | Should -Be @("Set-GPPermission", "Grant-DfsrDelegation")
+        $Run.Sheets.Count | Should -Be 0
+        $Run.ExitCode | Should -Be 0
+    }
+    It "fails the rest, logs every result and exits 1 when the answers run out after <Count>" -ForEach @(@{ Count = 0; Answers = ""; Granted = @() }, @{ Count = 2; Answers = "Y`r`nN`r`n"; Granted = @("Add-DSACLFullControl") }) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-Confirm" -StandardInput $Answers
+        $Run.ExitCode | Should -Be 1
+        @($Run.Changes | ForEach-Object { $_.Name }) | Should -Be $Granted
+        $Run.Sheets.Count | Should -Be 0
+        $Results = @($Run.Log.Message -like "Result: *")
+        $Results.Count | Should -Be 5
+        @($Results -like "*: Failed: *").Count | Should -Be (5 - $Count)
+        $Results[4] | Should -Match "Stopped before granting DFSR permission\. Error message is: \S"
+        $Run.Log[-1].Message | Should -Be "Process complete with errors."
+    }
+    It "fails every permission and exits 1 with -Confirm in a session that can't prompt" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-Confirm" -HostArgumentList "-NonInteractive"
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 0
+        @($Run.Log.Message -like "Result: *: Failed: *").Count | Should -Be 5
+    }
     It "doesn't prompt without -Confirm" {
         # With no standard input, a prompt would fail
         $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType
@@ -290,6 +339,121 @@ Describe "Configuration" {
     It "accepts a single value instead of an array, and a top-level array" {
         $Run = Invoke-OZOScriptUnderTest -Configuration '[{"ADOUDelegations":{"OUs":"OU=A","Identities":"I1","Permissions":"LinkGPO"}},{"ADOUDelegations":[{"OUs":"OU=B","Identities":"I1","Permissions":"LinkGPO"}]}]'
         $Run.Changes.Data.TargetDN | Should -Be @("OU=A", "OU=B")
+        $Run.ExitCode | Should -Be 0
+    }
+}
+
+Describe "Configuration encoding" {
+    BeforeAll {
+        # An OU name with an accent, which every encoding here can write, and one with Japanese letters as well, which only Unicode can
+        $script:Accented = "OU=Jos" + [Char]0xE9 + ",DC=contoso,DC=com"
+        $script:Unicode = "OU=Jos" + [Char]0xE9 + [Char]0x65E5 + [Char]0x672C + ",DC=contoso,DC=com"
+        $script:JsonPattern = '{"ADOUDelegations":[{"OUs":["@"],"Identities":["Delegates"],"Permissions":["LinkGPO"]}]}'
+    }
+    It "reads a file that is <Case>" -ForEach @(
+        @{ Case = "UTF-8 without a BOM"; Encoding = [System.Text.UTF8Encoding]::new($false) }
+        @{ Case = "UTF-8 with a BOM"; Encoding = [System.Text.UTF8Encoding]::new($true) }
+        @{ Case = "UTF-16 with a BOM"; Encoding = [System.Text.UnicodeEncoding]::new($false, $true) }
+    ) {
+        [Byte[]]$Bytes = @($Encoding.GetPreamble()) + @($Encoding.GetBytes($script:JsonPattern.Replace("@", $script:Unicode)))
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Bytes
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 1
+        $Run.Changes[0].Data.TargetDN | Should -BeExactly $script:Unicode
+    }
+    It "reads a file that isn't valid UTF-8 as Get-Content does: as ANSI in Windows PowerShell 5.1" {
+        # In Latin-1, the accented letter is the byte E9, which isn't valid UTF-8 when a comma follows it
+        [Byte[]]$Bytes = [System.Text.Encoding]::GetEncoding(28591).GetBytes($script:JsonPattern.Replace("@", $script:Accented))
+        $Expected = If ($PSVersionTable.PSEdition -eq "Core") { $script:Accented.Replace([Char]0xE9, [Char]0xFFFD) } Else { "OU=Jos" + [System.Text.Encoding]::Default.GetString([Byte[]]@(0xE9)) + ",DC=contoso,DC=com" }
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Bytes
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 1
+        $Run.Changes[0].Data.TargetDN | Should -BeExactly $Expected
+    }
+    It "reads a file that another program has open for writing, as Get-Content does" {
+        $Path = Join-Path -Path $TestDrive -ChildPath "open.json"
+        Set-Content -LiteralPath $Path -Value $script:JsonPattern.Replace("@", "OU=Open") -Encoding Ascii
+        $Stream = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
+        Try { $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", $Path } Finally { $Stream.Dispose() }
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 1
+    }
+    It "reads a UTF-8 file named by a path relative to PowerShell's current location, when that isn't the process's" {
+        $Folder = Join-Path -Path $TestDrive -ChildPath "Relative"
+        $null = New-Item -ItemType Directory -Path $Folder -Force
+        [System.IO.File]::WriteAllText((Join-Path -Path $Folder -ChildPath "relative.json"), $script:JsonPattern.Replace("@", $script:Unicode), [System.Text.UTF8Encoding]::new($false))
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "state.json") -Value "{}" -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "w.ps1") -Encoding Ascii -Value ("Set-Location -LiteralPath '" + $Folder + "'; & '" + $script:OZOScriptPath + "' -Configuration 'relative.json'")
+        $null = Start-OZOTestProcess -Path (Join-Path -Path $Folder -ChildPath "w.ps1") -LogPath (Join-Path -Path $Folder -ChildPath "l.log") -StatePath (Join-Path -Path $Folder -ChildPath "state.json") -WorkingDirectory $TestDrive
+        $Changes = @(Get-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "l.log") -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.Kind -eq "Change" })
+        $Changes.Count | Should -Be 1
+        $Changes[0].Data.TargetDN | Should -BeExactly $script:Unicode
+    }
+}
+
+Describe "Exit code under -File" {
+    # The fake modules call a function while they load, as the real ImportExcel does, so exit 1 alone would give exit code 0 here
+    It "is 1 when <Case>" -ForEach @(
+        @{ Case = "a permission fails"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["NoSuch"]}]}'; State = @{}; Extra = @() }
+        @{ Case = "a permission fails with -WhatIf"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["NoSuch"]}]}'; State = @{}; Extra = @("-WhatIf") }
+        @{ Case = "the configuration is invalid"; Json = '{ not json'; State = @{}; Extra = @() }
+        @{ Case = "the configuration is invalid with -WhatIf"; Json = '{ not json'; State = @{}; Extra = @("-WhatIf") }
+        @{ Case = "the schema can't be read"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["LinkGPO"]}]}'; State = @{ SchemaFails = "true" }; Extra = @() }
+        @{ Case = "the report can't be written"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["LinkGPO"]}]}'; State = @{ ExportFails = "true" }; Extra = @() }
+        @{ Case = "nowhere is writable"; Json = '{}'; State = @{ UnwritableFolders = @("*") }; Extra = @() }
+    ) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Json -State $State -ArgumentList $Extra
+        $Run.ExitCode | Should -Be 1
+        $Run.Log[-1].Message | Should -Be "Process complete with errors."
+    }
+    It "is 1 when the configuration file doesn't exist, with -WhatIf" {
+        $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", "C:\NoSuchFolder\none.json", "-WhatIf"
+        $Run.ExitCode | Should -Be 1
+    }
+    It "is 1 when another argument also ends in .ps1" {
+        $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", "C:\NoSuchFolder\none.ps1"
+        $Run.ExitCode | Should -Be 1
+    }
+    It "is set without ending a session started with -NoExit (<_>)" -ForEach @("-NoExit", "-noe") {
+        # The session reads its next command from standard input
+        $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", "C:\NoSuchFolder\none.json" -HostArgumentList $_ -StandardInput "'STILL ' + 'HERE'`r`nexit 7`r`n"
+        $Run.StdOut | Should -Match "STILL HERE"
+        $Run.ExitCode | Should -Be 7
+    }
+    It "is set without ending a session that reads its commands from standard input" {
+        $State = Join-Path -Path $TestDrive -ChildPath "stdin-state.json"
+        Set-Content -LiteralPath $State -Value "{}" -Encoding Ascii
+        $Run = Start-OZOTestProcess -StandardInput ("& '" + $script:OZOScriptPath + "' -Configuration 'C:\NoSuchFolder\none.json'`r`n`r`n'STILL ' + 'HERE'`r`n") -LogPath (Join-Path -Path $TestDrive -ChildPath "stdin.log") -StatePath $State -WorkingDirectory $TestDrive
+        Get-Content -LiteralPath (Join-Path -Path $TestDrive -ChildPath "stdin.log") -Raw | Should -Match "Could not read configuration file"
+        $Run.StdOut | Should -Match "STILL HERE"
+    }
+    It "is 1, with the error, when an exception stops the script" {
+        # The first message the script logs raises an exception, from a method as a .NET exception would be
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ LogStops = @("Information") }
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 0
+        $Run.StdErr | Should -Match "Starting process"
+        # Nothing after the exception ran
+        $Run.StdErr | Should -Not -Match "ozoMain"
+    }
+    It "lets a calling script catch an exception that stops the script, or carry on after it" {
+        $Wrapper = Join-Path -Path $TestDrive -ChildPath "catcher.ps1"
+        $State = Join-Path -Path $TestDrive -ChildPath "catcher-state.json"
+        Set-Content -LiteralPath $State -Value '{"LogStops":["Information"]}' -Encoding Ascii
+        Set-Content -LiteralPath $Wrapper -Encoding Ascii -Value ("Try { & '" + $script:OZOScriptPath + "'; 'Not caught' } Catch { 'Caught ' + `$_.Exception.GetBaseException().Message }; `$global:LASTEXITCODE = 0; & '" + $script:OZOScriptPath + "'; 'Caller continues after ' + `$LASTEXITCODE")
+        $Run = Start-OZOTestProcess -Path $Wrapper -LogPath (Join-Path -Path $TestDrive -ChildPath "catcher.log") -StatePath $State -WorkingDirectory $TestDrive
+        $Run.StdOut | Should -Match "Caught Starting process\."
+        $Run.StdOut | Should -Not -Match "Not caught"
+        $Run.StdOut | Should -Match "Caller continues after 1"
+    }
+    It "doesn't end the process of another script that runs this one" {
+        $Wrapper = Join-Path -Path $TestDrive -ChildPath "caller.ps1"
+        $State = Join-Path -Path $TestDrive -ChildPath "caller-state.json"
+        Set-Content -LiteralPath $State -Value "{}" -Encoding Ascii
+        Set-Content -LiteralPath $Wrapper -Encoding Ascii -Value ("& '" + $script:OZOScriptPath + "' -Configuration 'C:\NoSuchFolder\none.json'; Write-Output ('Caller continues after ' + `$LASTEXITCODE)")
+        $Run = Start-OZOTestProcess -Path $Wrapper -LogPath (Join-Path -Path $TestDrive -ChildPath "caller.log") -StatePath $State -WorkingDirectory $TestDrive
+        $Run.StdOut | Should -Match "Caller continues after 1"
+        # The caller succeeded, so its own exit code must not become 1
         $Run.ExitCode | Should -Be 0
     }
 }
@@ -424,6 +588,326 @@ Describe "-PassThru" {
     }
 }
 
+Describe "Secrets in the configuration" {
+    # One file may feed this script and ozo-ad-manage-directory-objects, whose part holds passwords
+    It "shows nothing from a file that is <Case>" -ForEach @(
+        @{ Case = "cut short"; Text = '{"ADUsers":[{"Password":"Canary-S3cret"' }
+        @{ Case = "missing a comma"; Text = '{"ADUsers":[{"SamAccountName":"a" "Password":"Canary-S3cret"}]}' }
+        @{ Case = "not JSON"; Text = 'Canary-S3cret' }
+        @{ Case = "followed by text"; Text = '{"ADUsers":[]} Canary-S3cret' }
+        @{ Case = "JSON with the same key twice"; Text = '{"Canary-S3cret":1,"canary-s3cret":2,"Canary-S3cret":3' }
+        @{ Case = "a JSON string"; Text = '"Canary-S3cret"' }
+        @{ Case = "an array of strings"; Text = '["Canary-S3cret"]' }
+    ) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Text -ArgumentList "-Verbose"
+        $Run.ExitCode | Should -Be 1
+        $Errors = @($Run.Log | Where-Object { $_.Level -eq "Error" })
+        $Errors.Count | Should -Be 1
+        $Errors[0].Message | Should -Match "JSON in .*configuration\.json"
+        ($Run.Log.Message -join "`n") | Should -Not -Match "Canary"
+        $Run.StdOut | Should -Not -Match "Canary"
+        $Run.StdErr | Should -Not -Match "Canary"
+    }
+    It "gives no command the text of a file that is <Case>, so module logging can't record it" -ForEach @(
+        @{ Case = "valid"; Expected = "Add-DSACLLinkGPO"; Text = '{"ADUsers":[{"SamAccountName":"a","Password":"Canary-S3cret"}],"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["Delegates"],"Permissions":["LinkGPO"]}]}' }
+        @{ Case = "valid, but not UTF-8"; Expected = "Add-DSACLLinkGPO"; Text = '{"ADUsers":[{"SamAccountName":"a","Password":"Canary-S3cret' + [Char]0xE9 + '"}],"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["Delegates"],"Permissions":["LinkGPO"]}]}' }
+        @{ Case = "invalid JSON"; Expected = "New-OZOLogger"; Text = '{"ADUsers":[{"SamAccountName":"a" "Password":"Canary-S3cret"}]}' }
+        @{ Case = "invalid JSON and not UTF-8"; Expected = "Get-Content"; Text = '{"ADUsers":[{"SamAccountName":"a" "Password":"Canary-S3cret' + [Char]0xE9 + '"}]}' }
+        @{ Case = "a list of objects"; Expected = "Add-DSACLLinkGPO"; Text = '[{"ADUsers":[{"SamAccountName":"a","Password":"Canary-S3cret"}]},{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["Delegates"],"Permissions":["LinkGPO"]}]}]' }
+    ) {
+        $Folder = Join-Path -Path $TestDrive -ChildPath ("Trace" + [Guid]::NewGuid().ToString("N"))
+        $null = New-Item -ItemType Directory -Path $Folder -Force
+        [System.IO.File]::WriteAllBytes((Join-Path -Path $Folder -ChildPath "c.json"), [System.Text.Encoding]::GetEncoding(28591).GetBytes($Text))
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "s.json") -Value "{}" -Encoding Ascii
+        $TracePath = Join-Path -Path $Folder -ChildPath "trace.txt"
+        # The trace holds every argument that PowerShell binds to a command, which is what module logging records
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "w.ps1") -Encoding Ascii -Value ("Trace-Command -Name ParameterBinding -FilePath '" + $TracePath + "' -Expression { & '" + $script:OZOScriptPath + "' -Configuration '" + (Join-Path -Path $Folder -ChildPath "c.json") + "' }")
+        $null = Start-OZOTestProcess -Path (Join-Path -Path $Folder -ChildPath "w.ps1") -LogPath (Join-Path -Path $Folder -ChildPath "l.log") -StatePath (Join-Path -Path $Folder -ChildPath "s.json") -WorkingDirectory $Folder
+        $Trace = Get-Content -LiteralPath $TracePath -Raw
+        $Trace | Should -Match ("\[" + $Expected + "\]")
+        $Trace | Should -Not -Match "Canary"
+    }
+}
+
+Describe "Audit trail" {
+    It "logs every result, and then the error, when the report can't be written" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ ExportFails = "true"; FailTargets = @("RG1") }
+        $Run.ExitCode | Should -Be 1
+        $Messages = @($Run.Log.Message)
+        $Results = @($Messages | Where-Object { $_ -like "Result: *" })
+        $Results.Count | Should -Be 5
+        $Results[0] | Should -Be "Result: OU delegation: FullControlUsers for Delegates on OU=A,DC=contoso,DC=com: Granted"
+        $Results[4] | Should -Match "^Result: DFSR permission: Permission for Delegates to RG1: Failed: .*Access is denied"
+        # The error comes after the last result
+        $LastResult = [Array]::LastIndexOf([String[]]$Messages, $Results[4])
+        $ErrorIndex = 0..($Messages.Count - 1) | Where-Object { $Messages[$_] -match "The file is locked" }
+        @($ErrorIndex).Count | Should -Be 1
+        $ErrorIndex | Should -BeGreaterThan $LastResult
+    }
+    It "doesn't log each result when the report is written, or with -WhatIf" {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList $Extra
+            $Run.Log.Count | Should -BeGreaterThan 3
+            @($Run.Log.Message -like "Result: *").Count | Should -Be 0
+        }
+    }
+    It "still logs every result, writes them with -PassThru and exits 1 when logging an error or a warning stops the caller" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ ExportFails = "true"; FailTargets = @("RG1"); LogStops = @("Error", "Warning") } -PassThru
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 5
+        @($Run.Log.Message -like "Result: *").Count | Should -Be 5
+        @($Run.Log | Where-Object { $_.Level -eq "Error" }).Count | Should -Be 1
+        $Run.Results.Outcome | Should -Be @("Granted", "Granted", "Granted", "Granted", "Failed")
+        $Run.Log[-1].Message | Should -Be "Process complete with errors."
+    }
+    It "still grants, reports and exits 1 under -File when logging a warning stops the caller" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ FailTargets = @("RG1"); LogStops = @("Error", "Warning") }
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 5
+        $Run.Sheets.Count | Should -Be 5
+        # The message reaches the console another way
+        $Run.StdOut | Should -Match "1 of 5 permissions failed"
+    }
+}
+
+Describe "Text that Excel would run" {
+    It "isn't written to the report as a formula or a hyperlink, and -PassThru returns it unchanged" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions '=HYPERLINK(1)', "LinkGPO") -PassThru
+        $Rows = @(Get-OZOTestRows -Run $Run)
+        $Rows[0].Description | Should -BeExactly "'=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
+        $Rows[1].Description | Should -BeExactly "LinkGPO for Delegates on OU=A,DC=contoso,DC=com"
+        $Run.Results[0].Description | Should -BeExactly "=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
+        $Run.Results[0].Permission | Should -BeExactly "=HYPERLINK(1)"
+        $Run.Sheets.Count | Should -Be 5
+        $Run.Sheets.Data.NoHyperLinkConversion | Should -Be @("*", "*", "*", "*", "*")
+    }
+    It "isn't at the start of the Messages column either" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("=R*"); Identities = @("Delegates") }) } -State @{ ReplicationGroups = @("=RG") }
+        (Get-OZOTestRows -Run $Run).Messages | Should -BeExactly "WARNING: =R* matches 1 replication group: =RG"
+    }
+}
+
+Describe "Warnings" {
+    BeforeAll {
+        # Runs a configuration with and without -WhatIf, and checks that the warnings are in the messages and the log and change nothing else
+        Function Test-OZOWarning {
+            Param ([Hashtable]$Configuration, [String[]]$WellKnown = @(), [String]$Expected)
+            ForEach ($Extra in @(@(), @("-WhatIf"))) {
+                $Run = Invoke-OZOScriptUnderTest -Configuration $Configuration -State @{ WellKnown = $WellKnown } -ArgumentList $Extra -PassThru
+                $Run.ExitCode | Should -Be 0
+                $Run.Results.Count | Should -Be 1
+                $Run.Results[0].Outcome | Should -Be $(If ($Extra.Count -eq 0) { "Granted" } Else { "WhatIf" })
+                $Run.Changes.Count | Should -Be (1 - $Extra.Count)
+                $Text = @($Run.Results[0].Messages | Where-Object { $_ -like "WARNING: *" })
+                $Logged = @($Run.Log | Where-Object { $_.Level -eq "Warning" -and $_.Message -like ("*" + $Run.Results[0].Type + "*" + $Run.Results[0].Description + "*") })
+                If ([String]::IsNullOrEmpty($Expected)) {
+                    $Text.Count | Should -Be 0
+                    $Logged.Count | Should -Be 0
+                } Else {
+                    $Text.Count | Should -Be 1
+                    $Text[0] | Should -Match $Expected
+                    $Logged.Count | Should -Be 1
+                    $Logged[0].Message | Should -Match $Expected
+                }
+            }
+        }
+    }
+    It "warns about <OU>" -ForEach @(
+        @{ OU = "DC=contoso,DC=com"; Expected = "root of the domain" }
+        @{ OU = "dc=CONTOSO,dc=com"; Expected = "root of the domain" }
+        @{ OU = "OU=Domain Controllers,DC=contoso,DC=com"; Expected = "Domain Controllers OU" }
+        @{ OU = "OU=Read-only,ou=domain controllers,DC=contoso,DC=com"; Expected = "Domain Controllers OU" }
+    ) {
+        Test-OZOWarning -Configuration (New-OZOTestDelegation -OUs $OU) -Expected $Expected
+    }
+    It "doesn't warn about <_>" -ForEach @("OU=A,DC=contoso,DC=com", "OU=Not Domain Controllers,DC=contoso,DC=com") {
+        Test-OZOWarning -Configuration (New-OZOTestDelegation -OUs $_) -Expected ""
+    }
+    It "recognises the target by the name that AD returns" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "DC=contoso, DC=com") -State @{ CanonicalNames = @("DC=contoso, DC=com|DC=contoso,DC=com") }
+        (Get-OZOTestRows -Run $Run).Messages | Should -Match "root of the domain"
+    }
+    It "warns about <Permission> on a default domain policy, recognised by its GUID (<GPO>): <Warns>" -ForEach @(
+        @{ GPO = "Renamed Policy"; Permission = "GpoEdit"; Warns = $true }
+        @{ GPO = "Renamed Policy"; Permission = "GpoEditDeleteModifySecurity"; Warns = $true }
+        @{ GPO = "Renamed DC Policy"; Permission = "gpoedit"; Warns = $true }
+        @{ GPO = "Renamed Policy"; Permission = "GpoRead"; Warns = $false }
+        @{ GPO = "Renamed DC Policy"; Permission = "GpoApply"; Warns = $false }
+        @{ GPO = "Default Domain Policy"; Permission = "GpoEdit"; Warns = $false }
+    ) {
+        Test-OZOWarning -Configuration @{ ADGPOPermissions = @(@{ GPONames = @($GPO); GroupNames = @("Delegates"); Permissions = @($Permission) }) } -Expected $(If ($Warns) { "default domain polic" } Else { "" })
+    }
+    It "warns about an OU delegation to <_>" -ForEach @("Domain Users", "Renamed Users", "Domain Guests", "Domain Computers", "Users") {
+        Test-OZOWarning -Configuration (New-OZOTestDelegation -Identities $_) -Expected "very broad"
+    }
+    It "warns about a DFS permission for <Name>" -ForEach @(@{ Name = "Everyone"; WellKnown = @("Everyone") }, @{ Name = "Jeder"; WellKnown = @("Jeder") }, @{ Name = "Authenticated Users"; WellKnown = @("Authenticated Users") }, @{ Name = "Domain Users"; WellKnown = @() }) {
+        Test-OZOWarning -Configuration @{ ADDFSNRootPermissions = @(@{ DFSNRoots = @("\\contoso.com\Root"); Identities = @($Name) }) } -WellKnown $WellKnown -Expected "very broad"
+        # Letting everyone see a folder is normal
+        Test-OZOWarning -Configuration @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @("\\contoso.com\Root\F"); Identities = @($Name) }) } -WellKnown $WellKnown -Expected ""
+        Test-OZOWarning -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("RG1"); Identities = @($Name) }) } -WellKnown $WellKnown -Expected "very broad"
+    }
+    It "warns about <Permission> on a GPO for <Name>: <Warns>" -ForEach @(
+        @{ Name = "Authenticated Users"; Permission = "GpoRead"; Warns = $false }
+        @{ Name = "Authenticated Users"; Permission = "gpoapply"; Warns = $false }
+        @{ Name = "Authenticated Users"; Permission = "GpoEdit"; Warns = $true }
+        @{ Name = "Everyone"; Permission = "GpoRead"; Warns = $false }
+        @{ Name = "Everyone"; Permission = "GpoEdit"; Warns = $true }
+        @{ Name = "Domain Computers"; Permission = "GpoRead"; Warns = $false; InAD = $true }
+        @{ Name = "Domain Users"; Permission = "GpoApply"; Warns = $false; InAD = $true }
+        @{ Name = "Domain Users"; Permission = "GpoEditDeleteModifySecurity"; Warns = $true; InAD = $true }
+    ) {
+        Test-OZOWarning -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @($Name); Permissions = @($Permission) }) } -WellKnown $(If ($InAD) { @() } Else { $Name }) -Expected $(If ($Warns) { "very broad" } Else { "" })
+    }
+    It "warns that '<Name>' is a local account: <Warns>" -ForEach @(
+        @{ Name = "Local One"; Warns = $true }
+        @{ Name = "Near One"; Warns = $false }
+        @{ Name = "Odd One"; Warns = $false }
+        @{ Name = "CONTOSO\Delegates"; Warns = $false }
+    ) {
+        $Expected = If ($Warns) { "local account on this computer \(" + [Regex]::Escape($env:COMPUTERNAME + "\Local One") + "\)" } Else { "" }
+        Test-OZOWarning -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @($Name); Permissions = @("GpoRead") }) } -WellKnown $Name -Expected $Expected
+        Test-OZOWarning -Configuration @{ ADDFSNRootPermissions = @(@{ DFSNRoots = @("\\contoso.com\Root"); Identities = @($Name) }) } -WellKnown $Name -Expected $Expected
+        Test-OZOWarning -Configuration @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @("\\contoso.com\Root\F"); Identities = @($Name) }) } -WellKnown $Name -Expected $Expected
+        Test-OZOWarning -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("RG1"); Identities = @($Name) }) } -WellKnown $Name -Expected $Expected
+    }
+    It "doesn't warn that an account in AD is local, even if its name is a local account's too" {
+        Test-OZOWarning -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Local One"); Permissions = @("GpoRead") }) } -Expected ""
+    }
+    It "gives both warnings when both apply, and none when the permission isn't valid" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "DC=contoso,DC=com" -Identities "Domain Users" -Permissions "LinkGPO", "NoSuch") -PassThru
+        @($Run.Results[0].Messages -like "WARNING: *").Count | Should -Be 2
+        @($Run.Results[1].Messages -like "WARNING: *").Count | Should -Be 0
+    }
+    It "logs the warning before the permission is granted, and grants it even when logging a warning stops the caller" {
+        # Every type, so the script logs no warning about a type with nothing to do
+        $Configuration = $script:EveryType.Clone()
+        $Configuration.ADOUDelegations = (New-OZOTestDelegation -OUs "DC=contoso,DC=com").ADOUDelegations
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Configuration -State @{ LogStops = @("Warning") }
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 5
+        $Run.Sheets.Count | Should -Be 5
+        $Order = @($Run.Records | ForEach-Object { If ($_.Kind -eq "Change") { $_.Name } ElseIf ($_.Kind -eq "Log" -and $_.Data.Message -match "root of the domain") { "Warned" } })
+        $Order[0..1] | Should -Be @("Warned", "Add-DSACLFullControl")
+    }
+    It "carries on, with a warning, when the domain's details can't be read" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ DomainFails = "true" }
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 5
+        $Run.Changes[1].Data.TargetName | Should -Be "Delegates"
+        @($Run.Log | Where-Object { $_.Level -eq "Warning" -and $_.Message -match "The domain can't be read" }).Count | Should -Be 1
+    }
+}
+
+Describe "What is checked is what is granted" {
+    It "gives DSACL the distinguished name that AD returns, not the one in the configuration" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "ou=a, dc=contoso, dc=com") -State @{ CanonicalNames = @("ou=a, dc=contoso, dc=com|OU=A,DC=contoso,DC=com") }
+        $Run.Changes.Count | Should -Be 1
+        $Run.Changes[0].Data.TargetDN | Should -BeExactly "OU=A,DC=contoso,DC=com"
+        (Get-OZOTestRows -Run $Run).Description | Should -BeExactly "FullControlUsers for Delegates on ou=a, dc=contoso, dc=com"
+    }
+    It "looks each OU up once" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation)
+        @($Run.Lookups | Where-Object { $_.Name -eq "Get-ADObject -Identity" }).Count | Should -Be 1
+    }
+    It "escapes a slash in the target and in the identity, which would otherwise end the server name in DSACL's LDAP path" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "OU=A/B,DC=contoso,DC=com" -Identities "Help/Desk")
+        $Run.Changes.Count | Should -Be 1
+        $Run.Changes[0].Data.TargetDN | Should -BeExactly 'OU=A\/B,DC=contoso,DC=com'
+        $Run.Changes[0].Data.DelegateDN | Should -BeExactly 'CN=Help\/Desk,OU=Fake,DC=contoso,DC=com'
+    }
+    It "names a built-in group, which belongs to no domain, as the configuration does" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Administrators"); Permissions = @("GpoEdit") }) }
+        $Run.Changes[0].Data.TargetName | Should -BeExactly "Administrators"
+    }
+}
+
+Describe "DFSN folders" {
+    BeforeAll {
+        $script:FolderPath = "\\contoso.com\Root\Folder"
+        $script:FolderConfiguration = @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @($script:FolderPath); Identities = @("Delegates") }) }
+    }
+    It "rejects the wildcard in '<_>', which Get-DfsnFolder accepts and Grant-DfsnAccess doesn't" -ForEach @("\\contoso.com\Root\F*", "\\contoso.com\Root\Folde?", "\\contoso.com\*\Folder") {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @($_); Identities = @("Delegates") }) } -ArgumentList $Extra -PassThru
+            $Run.ExitCode | Should -Be 1
+            $Run.Changes.Count | Should -Be 0
+            $Run.Results[0].Outcome | Should -Be "Failed"
+            ($Run.Results[0].Messages -join "; ") | Should -Match "DFSNFolder cannot contain wildcards"
+        }
+    }
+    It "warns, before granting, that the first permission on a folder replaces the ones it inherits" {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration $script:FolderConfiguration -State @{ InheritingFolders = @($script:FolderPath) } -ArgumentList $Extra -PassThru
+            $Run.ExitCode | Should -Be 0
+            $Run.Results[0].Outcome | Should -Be $(If ($Extra.Count -eq 0) { "Granted" } Else { "WhatIf" })
+            @($Run.Results[0].Messages -like "WARNING: *replaces the ones it inherits*access-based enumeration*").Count | Should -Be 1
+            @($Run.Log | Where-Object { $_.Level -eq "Warning" -and $_.Message -like "DFSN folder permission*replaces the ones it inherits*" }).Count | Should -Be 1
+            $Order = @($Run.Records | ForEach-Object { If ($_.Kind -eq "Change") { $_.Name } ElseIf ($_.Kind -eq "Log" -and $_.Data.Message -match "replaces the ones it inherits") { "Warned" } })
+            $Order[0] | Should -Be "Warned"
+            $Order.Count | Should -Be (2 - $Extra.Count)
+        }
+    }
+    It "doesn't warn when the folder already has permissions of its own" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:FolderConfiguration -PassThru
+        $Run.Results[0].Outcome | Should -Be "Granted"
+        $Run.Results[0].Messages.Count | Should -Be 0
+    }
+    It "gives both that warning and a local account's" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @($script:FolderPath); Identities = @("Local One") }) } -State @{ InheritingFolders = @($script:FolderPath); WellKnown = @("Local One") } -PassThru
+        @($Run.Results[0].Messages -like "WARNING: *").Count | Should -Be 2
+    }
+    It "grants the permission, with a message, when the folder's permissions can't be read" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:FolderConfiguration -State @{ AccessFails = "true"; InheritingFolders = @($script:FolderPath) } -PassThru
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 1
+        $Run.Results[0].Outcome | Should -Be "Granted"
+        $Run.Results[0].Messages.Count | Should -Be 1
+        $Run.Results[0].Messages[0] | Should -Match "The access list can't be read\.$"
+        @($Run.Log.Message -like "*replaces*").Count | Should -Be 0
+    }
+    It "trims the line break at the end of an error, for a <Type> that <Case>" -ForEach @(
+        @{ Type = "root"; Case = "doesn't exist"; Key = "MissingTargets"; Target = "\\contoso.com\Root"; Configuration = @{ ADDFSNRootPermissions = @(@{ DFSNRoots = @("\\contoso.com\Root"); Identities = @("Delegates") }) } }
+        @{ Type = "folder"; Case = "doesn't exist"; Key = "MissingTargets"; Target = "\\contoso.com\Root\F"; Configuration = @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @("\\contoso.com\Root\F"); Identities = @("Delegates") }) } }
+        @{ Type = "folder"; Case = "can't be changed"; Key = "FailTargets"; Target = "\\contoso.com\Root\F"; Configuration = @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @("\\contoso.com\Root\F"); Identities = @("Delegates") }) } }
+    ) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Configuration -State @{ $Key = @($Target); NewlineErrors = "true" } -PassThru
+        $Run.ExitCode | Should -Be 1
+        $Run.Results[0].Messages[0] | Should -BeLike ("*" + $Target)
+        ($Run.Results[0].Messages[0] -match '\s$') | Should -BeFalse
+    }
+}
+
+Describe "DFSR wildcards" {
+    It "lists the replication groups that '<Name>' matches: <Expected>" -ForEach @(
+        @{ Name = "*"; Expected = "3 replication groups: RG1, RG2, Other" }
+        @{ Name = "RG*"; Expected = "2 replication groups: RG1, RG2" }
+        @{ Name = "Oth*"; Expected = "1 replication group: Other" }
+        @{ Name = "RG1"; Expected = "" }
+        @{ Name = "rg1"; Expected = "" }
+    ) {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @($Name); Identities = @("Delegates") }) } -State @{ ReplicationGroups = @("RG1", "RG2", "Other") } -ArgumentList $Extra -PassThru
+            $Run.ExitCode | Should -Be 0
+            $Found = @($Run.Results[0].Messages -like "*replication group*")
+            If ($Expected -eq "") { $Found.Count | Should -Be 0 } Else { $Found.Count | Should -Be 1; $Found[0] | Should -Match ([Regex]::Escape($Expected) + "$") }
+            If ($Extra.Count -eq 0) { $Run.Changes[0].Data.GroupName | Should -Be $Name }
+            # The log has the list too, as a warning
+            $Logged = @($Run.Log | Where-Object { $_.Message -like "*replication group*" })
+            If ($Expected -eq "") { $Logged.Count | Should -Be 0 } Else { $Logged.Count | Should -Be 1; $Logged[0].Level | Should -Be "Warning"; $Logged[0].Message | Should -Match ([Regex]::Escape($Expected) + "$") }
+        }
+    }
+    It "logs the list before the permission is granted" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("RG*"); Identities = @("Delegates") }) } -State @{ ReplicationGroups = @("RG1", "RG2") }
+        $Order = @($Run.Records | ForEach-Object { If ($_.Kind -eq "Change") { $_.Name } ElseIf ($_.Kind -eq "Log" -and $_.Data.Message -match "2 replication groups") { "Listed" } })
+        $Order | Should -Be @("Listed", "Grant-DfsrDelegation")
+    }
+    It "rejects a wildcard that matches nothing" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("X*"); Identities = @("Delegates") }) } -State @{ ReplicationGroups = @("RG1") }
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 0
+    }
+}
+
 Describe "Example configuration" {
     BeforeAll {
         $script:ExampleText = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "..\..\ozo-ad-manage-delegations-EXAMPLE.json") -Raw
@@ -435,6 +919,39 @@ Describe "Example configuration" {
         $Names | Should -Not -Contain "Default Domain Policy"
         $Names | Should -Not -Contain "Default Domain Controllers Policy"
         $script:ExampleText | Should -Not -Match 'Default Domain (Controllers )?Policy'
+    }
+    It "delegates each OU to its own group, with the permission for its kind of object" {
+        $Kinds = @{ Groups = "FullControlGroups"; People = "FullControlUsers"; Servers = "FullControlComputers"; "Service Accounts" = "FullControlUsers"; Workstations = "FullControlComputers" }
+        $Departments = @("All", "Administration", "Development", "Finance", "Human Resources", "IT", "Marketing", "Operations")
+        # Set the delegations that the example must hold, named as the groups and OUs in OZO-AD-Manage-Directory-Objects are
+        $Expected = @(ForEach ($Department in $Departments) {
+            ForEach ($Kind in $Kinds.Keys) {
+                $Path = If ($Department -eq "All") { "OU=" + $Kind } Else { "OU=" + $Department + ",OU=" + $Kind }
+                $Department + " " + $Kind + " Delegates|" + $Kinds[$Kind] + "|" + $Path + ",DC=contoso,DC=com"
+            }
+        })
+        $Actual = @(ForEach ($Entry in $script:Example.ADOUDelegations) {
+            ($Entry.Identities -join ",") + "|" + ($Entry.Permissions -join ",") + "|" + ($Entry.OUs -join ";")
+            # The description names the same group
+            $Entry.Description | Should -Match ([Regex]::Escape($Entry.Identities[0]) + " group$")
+        })
+        $Expected.Count | Should -Be 40
+        @($Actual | Sort-Object) | Should -BeExactly @($Expected | Sort-Object)
+    }
+    It "gives each department's GPOs to that department's group" {
+        $Entries = @($script:Example.ADGPOPermissions | Where-Object { $_.GroupNames -notcontains "All GPO Delegates" })
+        $Entries.Count | Should -Be 7
+        ForEach ($Entry in $Entries) {
+            $Entry.GroupNames.Count | Should -Be 1
+            $Department = $Entry.GroupNames[0] -replace ' GPO Delegates$', ''
+            $Entry.GPONames | Should -Be @(($Department + " People Settings"), ($Department + " Servers Settings"), ($Department + " Workstations Settings"))
+        }
+    }
+    It "names a folder, not a root, in each DFSN folder permission" {
+        $Folders = @($script:Example.ADDFSNFolderPermissions | ForEach-Object { $_.DFSNFolders })
+        $Folders.Count | Should -BeGreaterThan 0
+        # A root is \\domain\root; a folder is below it
+        ForEach ($Folder in $Folders) { $Folder | Should -Match '^\\\\[^\\]+\\[^\\]+\\[^\\]+' }
     }
     It "passes validation: every row is granted" {
         # Count the rows that the example defines

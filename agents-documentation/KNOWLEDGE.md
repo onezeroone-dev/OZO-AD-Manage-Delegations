@@ -71,3 +71,40 @@ ACEs on every OU except `Sales, EMEA`, which `Get-Acl "AD:..."` can't open.
 - `"DFSRGroups":["*"]` may match every group. **Hypothesis.**
 - If the Excel write fails, what was granted is recorded only by `-PassThru`
   or the console.
+
+## Lab run 2 (2026-12-09, Verified on the lab DC, 5.1)
+
+- Failed rows now exit 1 with the real ImportExcel and `powershell.exe -File`.
+- The OZO Lab configuration, rerun: 519 explicit ACEs and 193 GPO permissions
+  before and after, so nothing is duplicated. `CONTOSO\name` matches the bare
+  name.
+- OUs named `Sales, T101` and `A/B T101`, and a group named `T101 H/K`: granted.
+  AD returns `/` unescaped in a DN; DSACL's path needs it escaped.
+- The warnings reach the event log under `-WhatIf`. Malformed JSON leaves no
+  marker in the event logs.
+- PowerShell 7 can't run the script: `#Requires` can't find GroupPolicy there.
+
+## DFS, live (Linny, 2026-12-09, Verified)
+
+The DC already had the DFS roles. All three DFS sections work, accept
+`DOMAIN\sAMAccountName` and can be repeated; a DFSR wildcard granted on both
+matching groups. `Set-DfsnRoot -GrantAdminAccounts` adds to the list.
+
+- **The first `Grant-DfsnAccess` on a folder protects its ACL and drops the
+  inherited view permissions.** With access-based enumeration on, now or
+  later, everyone not listed stops seeing the folder, though they can still
+  open it by path. Listing `Authenticated Users` keeps it visible.
+- To undo: `Remove-DfsnAccess`. `Revoke-DfsnAccess` writes a DENY instead.
+- **Moving an object** needs delete on the old OU, create on the new one, and
+  write on both `name` and the RDN attribute (`cn` or `ou`).
+
+## Mutants (Pshelly, 2026-12-09; not yet Contesta's)
+
+Killed unless marked "equivalent", which survive because they change nothing.
+
+- **Exit:** X1-X9 (SetShouldExit missing or 0; its conditions; no `exit 1`;
+  argument matching); X5 (case) equivalent.
+- **Encoding:** E1-E6. **OU check:** O1-O5. **Example:** J1-J7.
+- **Secrets:** S1, S2, S4; S3 equivalent. **Audit:** A1-A8. **Report:** F1-F4.
+- **Warnings:** W1, W3-W21; W2 equivalent. **Check = grant:** C1-C5.
+- **DFSR:** D1-D3, D5; D4 equivalent.

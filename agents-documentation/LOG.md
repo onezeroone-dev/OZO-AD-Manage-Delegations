@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-09 (second session)
+
+- Agents: consultant, Pshelly, PaulBlart, Commela, Lawra, Contesta, Linny
+- Fixed the exit code, comma and slash names, JSON encoding, the example, and PaulBlart's compatible findings; proven on the lab DC.
+- Linny tested the DFS sections live: they work, but the first DFS folder grant replaces inherited view permissions (DECISIONS.md D4).
+- Stopped at the human's usage limit, before the last wording pass and Contesta's audit.
+
 ## 2026-12-09
 
 - Agents: consultant, Pshelly

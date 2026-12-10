@@ -1,6 +1,6 @@
 # Agent documentation: OZO AD Manage Delegations
 
-A PowerShell script (`ozo-ad-manage-delegations.ps1`, published to the PowerShell Gallery as `ozo-ad-manage-delegations`) that reads a JSON configuration and grants Active Directory OU delegations, GPO permissions, DFS Namespace root and folder access, and DFS Replication delegations, then writes an Excel results report that can serve as audit evidence.
+A PowerShell script (`ozo-ad-manage-delegations.ps1`, published to the PowerShell Gallery as `ozo-ad-manage-delegations`) that reads a JSON configuration and grants Active Directory OU delegations, GPO permissions, DFS Namespace root and folder access, and DFS Replication delegations, then writes an Excel results report that can support an audit.
 
 These files carry project state between sessions. They're written for an
 agent, but they're readable by the operator. They're maintained by the
@@ -34,3 +34,8 @@ list, so keep it accurate and don't remove past contributors.
 
 - Claude (consultant): onboarding setup and coordination, lab runs
 - Pshelly: PowerShell expert; onboarding plan, the 1.0.0 rewrite and the test suite
+- PaulBlart: the security review and its recheck
+- Commela: the 1.0.0 documentation
+- Lawra: the licensing, trademark and privacy review
+- Linny: the live DFS test in the AD lab
+- Contesta: the test audit

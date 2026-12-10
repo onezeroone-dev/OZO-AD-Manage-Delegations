@@ -55,3 +55,29 @@ supersedes the old one, and note that in the old entry.
   - Error messages keep the underlying error text (`SetGPOPermission` lost it).
   - Not included: a remove or reconcile mode (the plan says ask first). The
     script stays grant-only.
+
+## D3: Security fixes in 1.0.0 (2026-12-09, the consultant)
+
+- **Decision:**
+  - PaulBlart's findings that don't change what operators get were fixed at
+    once; the ones that do wait for the human (STATUS.md, "Open questions").
+  - The configuration is read as strict UTF-8, falling back to the old
+    reading, and parsed with `JsonObject.ConvertFromJson`, because module
+    logging records everything bound to `ConvertFrom-Json`, passwords
+    included.
+  - If the report can't be written, every row goes to the event log.
+  - Risky targets (domain root, Domain Controllers, the default policies) and
+    broad identities are **warned about, never refused**.
+  - The OU that is checked is the one granted: one lookup, AD's own DN.
+    Domain accounts are passed as `DOMAIN\sAMAccountName`.
+  - Not one domain controller per run: DSACL binds without naming a server.
+- **Why:** existing configurations keep working.
+- **Revisit if:** the human decides to refuse instead.
+
+## D4: DFS folder permissions aren't purely additive (2026-12-09, the consultant)
+
+- **Decision:** warn when a DFS folder has no view permissions of its own, and
+  say so in the README; don't change the grant.
+- **Why:** Linny proved that the first `Grant-DfsnAccess` on a folder replaces
+  the inherited view permissions (KNOWLEDGE.md, "DFS, live").
+- **Revisit if:** the human wants such a grant refused or made opt-in.

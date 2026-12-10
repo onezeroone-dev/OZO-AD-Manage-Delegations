@@ -22,11 +22,13 @@
     .SYNOPSIS
     Grants the Active Directory, Group Policy and DFS permissions listed in a JSON configuration file.
     .DESCRIPTION
+    WARNING: this script changes who controls your domain. It never takes back a permission that it granted. Some permissions let their holders take over computers, accounts or the whole domain, and the first permission on a DFS folder can hide the folder from everyone else; the Notes say what each permission really allows. Review the configuration and run the script with the WhatIf parameter first.
+
     The ozo-ad-manage-delegations script reads a JSON configuration file and grants the permissions it lists: delegations on organizational units (OUs), permissions on Group Policy objects (GPOs), administration of DFS namespace roots, access to DFS namespace folders, and delegations on DFS Replication groups. Each combination of a target, an identity and a permission is checked and then granted, and becomes one row of an Excel (.xlsx) results report.
 
-    WARNING: this script changes who can control your domain. It only grants permissions; it never removes any. Review the configuration and run the script with the WhatIf parameter first.
+    A permission is granted only if its target, its identity and its permission name all exist. A combination that fails a check or can't be granted is reported and makes the script exit with code 1, but doesn't stop the others. The script warns about permissions on the root of the domain or in the Domain Controllers OU, editing rights on the two default domain policies, very broad groups (unless they can only read or apply a GPO or see a DFS folder), wildcards that match replication groups, local accounts, and DFS folders that have no view permissions of their own; a warning doesn't stop a permission from being granted.
 
-    A permission is granted only if its target, its identity and its permission name all exist. A combination that fails a check or can't be granted is reported and makes the script exit with code 1, but doesn't stop the others.
+    The report lists only the permissions in this run's configuration. If it can't be written, the result of every permission is logged instead.
     .PARAMETER Configuration
     Specifies the path to the JSON configuration file. The default is ozo-ad-manage-delegations.json in the script's folder. If that file doesn't exist there but ad-create-delegations.json, the default of earlier versions, does, the script uses it and logs a warning.
     .PARAMETER OutDir
@@ -36,22 +38,22 @@
     .PARAMETER WhatIf
     Shows what would happen if the script runs. The checks still run and messages are still logged; no permission is granted and no report is written. To check that OutDir is writable, the script still creates and deletes a temporary file there.
     .PARAMETER Confirm
-    Prompts you for confirmation before granting each permission and before writing the Excel report.
+    Prompts you for confirmation before granting each permission and before writing the Excel report. In a session that can't prompt, each of them fails.
     .EXAMPLE
-    ozo-ad-manage-delegations -Configuration "C:\Delegations\delegations.json" -WhatIf
-    Checks every permission in C:\Delegations\delegations.json and shows what would be granted, without granting anything.
+    ozo-ad-manage-delegations -Configuration "C:\Delegations\contoso.json" -OutDir "C:\Delegations" -WhatIf -PassThru
+    Checks every permission in C:\Delegations\contoso.json and shows what would be granted, without granting anything. PassThru adds the messages, which say why a check failed.
     .EXAMPLE
-    ozo-ad-manage-delegations -Configuration "C:\Delegations\delegations.json" -OutDir "C:\Reports"
-    Grants the permissions in C:\Delegations\delegations.json and writes the results report to C:\Reports.
+    ozo-ad-manage-delegations -Configuration "C:\Delegations\contoso.json" -OutDir "C:\Delegations"
+    Grants the permissions in C:\Delegations\contoso.json and writes the report to C:\Delegations.
     .EXAMPLE
-    ozo-ad-manage-delegations -PassThru | Where-Object { $_.Outcome -eq "Failed" }
-    Grants the permissions in ozo-ad-manage-delegations.json in the script's folder and returns the ones that failed.
+    ozo-ad-manage-delegations -Configuration "C:\Delegations\contoso.json" -OutDir "C:\Delegations" -PassThru | Where-Object { $_.Outcome -eq "Failed" }
+    Grants the permissions and returns the ones that failed.
     .INPUTS
     None. You can't pipe objects to this script.
     .OUTPUTS
     None. By default, the script doesn't write objects to the pipeline. With the PassThru parameter, it writes one System.Management.Automation.PSCustomObject for each permission, with the properties Type, Target, Identity, Permission, Description, Validates, Success, Outcome and Messages. Outcome is Granted, WhatIf, Declined or Failed. Success is True only when the permission was granted.
 
-    The exit code is 1 when the configuration or the environment is invalid, when any permission failed, or when the report couldn't be written; otherwise it is 0.
+    The exit code is 1 when the configuration or the environment is invalid, when the Active Directory schema couldn't be read, when any permission failed, when the report couldn't be written, or when an unexpected error stopped the script; otherwise it is 0.
     .LINK
     https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/blob/main/README.md
     .LINK
@@ -65,13 +67,51 @@
     .LINK
     https://learn.microsoft.com/powershell/module/dfsr/grant-dfsrdelegation
     .NOTES
-    Run this script as a user with rights to create AD delegations (for example, a Domain Admin).
+    Don't delegate on the root of the domain or on the Domain Controllers OU. Keep administrators' accounts, computers and groups, and the delegate groups themselves, out of delegated OUs. Don't delegate group permissions on the OU that ADDefaultObjectsOUs names in the configuration for ozo-ad-manage-directory-objects, which moves the domain's default groups there: Active Directory protects Domain Admins and similar groups, but not others, such as Group Policy Creator Owners and DnsAdmins.
 
-    Requires Windows PowerShell 5.1 or PowerShell 7; the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0 and OZOLogger 1.2.1.
+    What each OU permission allows its holder to do in the OU and, because every one is inherited, in all of its sub-OUs:
+
+    CreateChildComputers, CreateChildContacts, CreateChildGroups and CreateChildUsers: create those objects. The creator owns, and so controls, each new object.
+
+    CreateOUs: create OUs. The creator owns, and so fully controls, the new OU.
+
+    DeleteChildComputers, DeleteChildContacts, DeleteChildGroups, DeleteChildUsers and DeleteOUs: delete those objects. DeleteOUs doesn't allow deleting the named OU itself.
+
+    DomainJoinComputer: create computers and join them to the domain, and also take over every computer that's already there: reset its password, change its service principal names and DNS host name to anything, and change all of its account restrictions. Use it only on a staging OU that holds nothing but new computers.
+
+    EnableDisableComputers and EnableDisableUsers: change all of those accounts' account restrictions, which are whether the account is enabled, the other settings in userAccountControl, the expiry date, and msDS-AllowedToActOnBehalfOfOtherIdentity (resource-based constrained delegation). The last is likely to be enough to take over computers, and service accounts that have service principal names.
+
+    FullControlComputers, FullControlContacts, FullControlGroups and FullControlUsers: do anything to those objects, including changing their permissions and owner. For users, that includes resetting anyone's password; for computers, taking them over and reading local administrator passwords that Windows LAPS stores unencrypted; for groups, adding anyone to them.
+
+    FullControlOUs: do anything to the OUs below the named OU, but not to the named OU itself. The holder can grant themselves any permission on everything in those OUs.
+
+    LinkGPO: link GPOs to OUs, and unlink, disable or enforce the links that are there.
+
+    ModifyGroupMembership: add anyone to, or remove anyone from, every group.
+
+    ReadBitLockerRecovery: read the BitLocker recovery passwords of every computer, including servers.
+
+    ResetUserPasswords: reset the password of every user, including IT administrators.
+
+    On Windows Server 2025 domain controllers, being able to create OUs, or having full control of them, can allow misuse of delegated managed service accounts (dMSAs). Keep domain controllers patched.
+
+    To let someone move objects between OUs, grant the full control permission for that kind of object on the old OU, and the create permission on the new one. The delete and create permissions alone aren't enough, because a move also writes the object's name and cn (for an OU, name and ou).
+
+    What the other permissions allow: GpoRead and GpoApply allow a group to read a GPO or have it applied. GpoEdit and GpoEditDeleteModifySecurity allow it to run its own code, as SYSTEM or as the user who signs in, wherever the GPO is linked; on either of the two default domain policies, that's equivalent to Domain Admin. A DFSN root permission allows administering the namespace. A DFSN folder permission allows seeing the folder, and doesn't affect the permissions on its files. A DFSR permission allows administering the replication group; a wildcard in the group's name grants it on every group that matches.
+
+    DFS folders: the first permission on a DFS folder replaces the view permissions that the folder inherits. If access-based enumeration is on for the namespace, now or later, everyone who isn't listed stops seeing the folder, though they can still open it by its path. List every group that should see it; listing Authenticated Users keeps it visible to everyone. To undo a permission on a folder, use Remove-DfsnAccess; Revoke-DfsnAccess adds a permission that denies access. The path of a folder can't contain wildcards.
+
+    Anyone who can change the configuration file can use your domain rights, and the file may hold passwords for ozo-ad-manage-directory-objects. Keep it in a folder that only administrators can open (other users can read the script's own folder when the script is installed for all users). After an Invalid JSON error, close the PowerShell window before you share anything from it, because Windows PowerShell keeps the file's text in $Error. The Excel report shows who controls what, so treat it as sensitive too.
+
+    Save the configuration file as UTF-8, with or without a byte order mark. Windows PowerShell also reads ANSI.
+
+    Run this script as a user with the right to grant each permission (for example, a Domain Admin).
+
+    Requires Windows PowerShell 5.1 (PowerShell 7 can't find the GroupPolicy module); the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0 and OZOLogger 1.2.1.
 
     Messages are written through OZOLogger to the Windows Event Log: to Applications and Services Logs > One Zero One > Operational when the One Zero One event provider is installed, and otherwise to Applications and Services Logs > Microsoft > Windows > PowerShell > Operational as event 4100. In an interactive session they're also written to the console. Writing to the event log doesn't support -WhatIf, so messages are logged even with -WhatIf.
 
-    Known limitation: when the caller's $ErrorActionPreference is Stop, or the script is started with -File and -ErrorAction Stop, the first error that OZOLogger writes becomes a terminating error and the script stops at that error.
+    Known limitation: if the session's $ErrorActionPreference or $WarningPreference is Stop, or the script is started with -File and -ErrorAction Stop or -WarningAction Stop, an error or a warning before the script starts checking permissions stops it there, before it grants anything. Once it has started checking, it always finishes.
 
     Copyright (C) 2025-2026 Andy Lievertz. SPDX-License-Identifier: GPL-2.0-only. This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License version 2 as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See https://www.gnu.org/licenses/old-licenses/gpl-2.0.html for details.
 #>
@@ -96,7 +136,7 @@ Class OZOMain {
     [String] $jsonPath  = $null
     [String] $OutDir    = $null
     [String] $excelPath = $null
-    # PROPERTIES: Object arrays
+    # PROPERTIES: Object Arrays
     [Object[]] $Json = @()
     # PROPERTIES: PSCustomObjects
     [PSCustomObject] $ozoLogger = $null
@@ -140,10 +180,21 @@ Class OZOMain {
         # Determine if the process succeeded
         If ($this.Success -eq $true) {
             # Process succeeded; log a process end message
-            $this.ozoLogger.Write("Process complete.","Information")
+            $this.WriteLate("Process complete.","Information")
         } Else {
             # Process failed; log a process end message
-            $this.ozoLogger.Write("Process complete with errors.","Warning")
+            $this.WriteLate("Process complete with errors.","Warning")
+        }
+    }
+    # METHODS: WriteLate method; logs a message once granting may have begun, when nothing may stop the report, the results or the exit code
+    Hidden [Void] WriteLate([String]$Message,[String]$Level) {
+        # Try to log the message
+        Try {
+            $this.ozoLogger.Write($Message,$Level)
+            # Success
+        } Catch {
+            # Failure; the operator's preferences turned the console message into an exception, after it was written to the event log, so show it another way
+            $Message | Out-Host
         }
     }
     # METHODS: SetDefaultConfiguration method
@@ -166,25 +217,57 @@ Class OZOMain {
         If ((Test-Path -LiteralPath $this.jsonPath -PathType Leaf) -eq $true) {
             # jsonPath is an existing file; try to read and parse it, through a variable so that Windows PowerShell 5.1 doesn't nest a top-level array
             Try {
-                $Parsed = (Get-Content -LiteralPath $this.jsonPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+                $Parsed = $this.ParseJson($this.ReadConfiguration())
                 $this.Json = @($Parsed)
-                # Success; get the parts of the JSON that are objects
-                [Object[]] $Objects = @($this.Json | Where-Object { $null -ne $_ -And $_.PSObject.BaseObject -Is [System.Management.Automation.PSCustomObject] })
+                # Success; count the parts of the JSON that are objects, without a pipeline, because module logging records what a command receives
+                [Int32] $objectCount = 0
+                ForEach ($jsonPart in $this.Json) {
+                    # Determine if this part is an object
+                    If ($null -ne $jsonPart -And $jsonPart.PSObject.BaseObject -Is [System.Management.Automation.PSCustomObject]) {
+                        # This part is an object; count it
+                        $objectCount++
+                    }
+                }
                 # Determine if the JSON is not an object or an array of objects
-                If ($Objects.Count -eq 0 -Or $Objects.Count -ne $this.Json.Count) {
+                If ($objectCount -eq 0 -Or $objectCount -ne $this.Json.Count) {
                     # JSON is not an object; log an error
                     $this.ozoLogger.Write(("The JSON in " + $this.jsonPath + " is not an object."),"Error")
                     $Return = $false
                 }
             } Catch {
-                # Failure; log an error
-                $this.ozoLogger.Write(("Invalid JSON in " + $this.jsonPath + " with error " + $_.Exception.Message + "."),"Error")
+                # Failure; log an error, leaving out the exception's message because it can quote the file, which may hold passwords for ozo-ad-manage-directory-objects
+                $this.ozoLogger.Write(("Invalid JSON in " + $this.jsonPath + "."),"Error")
                 $Return = $false
             }
         } Else {
             # jsonPath is not an existing file; log an error
             $this.ozoLogger.Write(("Could not read configuration file " + $this.jsonPath + "."),"Error")
             $Return = $false
+        }
+        # Return
+        return $Return
+    }
+    # METHODS: ReadConfiguration method
+    Hidden [String] ReadConfiguration() {
+        # Try to read the file as strict UTF-8, or in the encoding that its byte order mark names; Windows PowerShell 5.1 would read UTF-8 without a byte order mark as ANSI
+        Try {
+            return [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $this.jsonPath -ErrorAction Stop).ProviderPath,[System.Text.UTF8Encoding]::new($false,$true))
+        } Catch {
+            # Failure; the file isn't UTF-8 or can't be read this way, so read it as earlier versions did
+            return (Get-Content -LiteralPath $this.jsonPath -Raw -ErrorAction Stop)
+        }
+    }
+    # METHODS: ParseJson method; calls the .NET method behind ConvertFrom-Json, because PowerShell's module logging would record the text given to ConvertFrom-Json
+    Hidden [Object] ParseJson([String]$Text) {
+        # Find the method's class through the command, which loads it; a class that isn't loaded can't be named here
+        [Type] $JsonObject = (Get-Command -Name "Microsoft.PowerShell.Utility\ConvertFrom-Json" -CommandType Cmdlet -ErrorAction Stop).ImplementingType.Assembly.GetType("Microsoft.PowerShell.Commands.JsonObject")
+        [System.Management.Automation.ErrorRecord] $ErrorRecord = $null
+        # Parse the text; the method throws some errors and returns others in ErrorRecord
+        $Return = $JsonObject::ConvertFromJson($Text,[ref]$ErrorRecord)
+        # Determine if the method returned an error
+        If ($null -ne $ErrorRecord) {
+            # Method returned an error; throw it
+            throw $ErrorRecord
         }
         # Return
         return $Return
@@ -420,19 +503,75 @@ Class OZOMain {
     }
     # METHODS: GrantPermissions method
     Hidden [Void] GrantPermissions() {
+        # Get the domain
+        [Object] $Domain = $this.GetDomain()
         # Iterate over the permissions
         ForEach ($Permission in $this.Permissions) {
-            # Check and grant this permission
-            $Permission.Run($this.ScriptCmdlet)
+            # Try to check and grant this permission
+            Try {
+                # Check this permission
+                $Permission.Check($Domain)
+                # Iterate over its warnings
+                ForEach ($Warning in $Permission.Warnings) {
+                    # Log this warning, before anything is granted
+                    $this.WriteLate(($Permission.Type + " " + $Permission.Description + ": " + $Warning),"Warning")
+                }
+                # Grant this permission
+                $Permission.Run($this.ScriptCmdlet)
+                # Success
+            } Catch {
+                # Failure, such as a confirmation prompt that nobody can answer; add a message and carry on, because Run handles its own errors once it has begun to grant
+                $Permission.Messages.Add("Stopped before granting " + $Permission.Type + ". Error message is: " + ([String]$_).Trim())
+            }
         }
         # Get the number of permissions that failed
         [Int32] $failedCount = @($this.Permissions | Where-Object { $_.Outcome -eq "Failed" }).Count
         # Determine if any permission failed
         If ($failedCount -gt 0) {
             # At least one permission failed; log a warning and set Success
-            $this.ozoLogger.Write(([String]$failedCount + " of " + $this.Permissions.Count + " permissions failed."),"Warning")
+            $this.WriteLate(([String]$failedCount + " of " + $this.Permissions.Count + " permissions failed."),"Warning")
             $this.Success = $false
         }
+    }
+    # METHODS: GetDomain method
+    Hidden [Object] GetDomain() {
+        # Control variable
+        [Object] $Return = $null
+        # Determine if there are permissions
+        If ($this.Permissions.Count -gt 0) {
+            # There are permissions; try to get the domain
+            Try {
+                $Return = (Get-ADDomain -ErrorAction Stop)
+                # Success
+            } Catch {
+                # Failure; log a warning and carry on, because only the warnings and the form of the account names need the domain
+                $this.WriteLate(("Could not read the domain's details, so this run can't warn about the Domain Controllers OU and doesn't add the domain's name to account names. Error message is: " + $_),"Warning")
+            }
+        }
+        # Return
+        return $Return
+    }
+    # METHODS: GetCellText method; returns text that ImportExcel won't write as a formula, which text that starts with an equals sign becomes
+    Static [String] GetCellText([String]$Text) {
+        # Determine if the text starts with an equals sign
+        If ($Text.StartsWith("=",[System.StringComparison]::Ordinal) -eq $true) {
+            # Text starts with an equals sign; put an apostrophe before it
+            return ("'" + $Text)
+        }
+        # Return
+        return $Text
+    }
+    # METHODS: GetResultText method; returns a permission's result as one line of text
+    Static [String] GetResultText([OZOPermission]$Permission) {
+        # Control variable
+        [String] $Return = ("Result: " + $Permission.Type + ": " + $Permission.Description + ": " + $Permission.Outcome)
+        # Determine if the permission has any messages
+        If ($Permission.Messages.Count -gt 0) {
+            # Permission has messages; add them
+            $Return += (": " + ($Permission.Messages -Join "; "))
+        }
+        # Return
+        return $Return
     }
     # METHODS: Report method
     Hidden [Boolean] Report() {
@@ -449,7 +588,7 @@ Class OZOMain {
         # Determine if no permissions were processed
         If ($this.Permissions.Count -eq 0) {
             # No permissions were processed; warn that there is no report, which is not a failure
-            $this.ozoLogger.Write("No objects were processed.","Warning")
+            $this.WriteLate("No objects were processed.","Warning")
             # Return
             return $Return
         }
@@ -461,22 +600,28 @@ Class OZOMain {
                 $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={$_.Description}},Success,Outcome | Format-Table | Out-Host
             }
         }
-        # Determine if ShouldProcess allows the report; ShouldProcess honours -WhatIf and -Confirm
-        If ($this.ScriptCmdlet.ShouldProcess($this.excelPath,"Export Excel report")) {
-            # Report is allowed; try to export it
-            Try {
-                # Iterate over the worksheets
+        # Try to export the report
+        Try {
+            # Determine if ShouldProcess allows the report; ShouldProcess honours -WhatIf and -Confirm, and throws if it can't prompt the operator
+            If ($this.ScriptCmdlet.ShouldProcess($this.excelPath,"Export Excel report")) {
+                # Report is allowed; iterate over the worksheets
                 ForEach ($Sheet in $Sheets) {
                     # Export the permissions of this type
-                    $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={$_.Description}},Success,@{Name="Messages";Expression={$_.Messages -Join "; "}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -ErrorAction Stop
+                    $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={[OZOMain]::GetCellText($_.Description)}},Success,@{Name="Messages";Expression={[OZOMain]::GetCellText($_.Messages -Join "; ")}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -NoHyperLinkConversion "*" -ErrorAction Stop
                 }
                 # Success; log the report path
-                $this.ozoLogger.Write(("For additional information, please see " + $this.excelPath + "."),"Information")
-            } Catch {
-                # Failure; log an error
-                $this.ozoLogger.Write(("Failed to write " + $this.excelPath + " with error " + $_.Exception.Message + "."),"Error")
-                $Return = $false
+                $this.WriteLate(("For additional information, please see " + $this.excelPath + "."),"Information")
             }
+        } Catch {
+            # Failure; iterate over the permissions
+            [String] $Failure = $_.Exception.Message
+            ForEach ($Permission in $this.Permissions) {
+                # Log this permission's result, because the log is now the only record of it
+                $this.WriteLate([OZOMain]::GetResultText($Permission),"Information")
+            }
+            # Log an error
+            $this.WriteLate(("Failed to write " + $this.excelPath + " with error " + $Failure + "."),"Error")
+            $Return = $false
         }
         # Return
         return $Return
@@ -507,14 +652,94 @@ Class OZOPermission {
     [String] $Outcome     = "Failed"
     # PROPERTIES: String Lists
     [System.Collections.Generic.List[String]] $Messages = @()
-    # METHODS: Run method; this is the only method that calls Grant
-    [Void] Run([System.Management.Automation.PSCmdlet]$ScriptCmdlet) {
-        # Check the permission
+    [System.Collections.Generic.List[String]] $Warnings = @()
+    # PROPERTIES: Hidden Objects; Domain is what Get-ADDomain returned, or null
+    Hidden [Object] $Domain = $null
+    # PROPERTIES: Hidden Strings; Account is the name that GPO and DFS cmdlets are given, and Sid is the identity's security identifier
+    Hidden [String] $Account = $null
+    Hidden [String] $Sid     = $null
+    # PROPERTIES: Hidden Strings; LocalName is the full name of an identity that is a local account, or null
+    Hidden [String] $LocalName = $null
+    # PROPERTIES: Static Hashtables; BroadSids holds the well-known identities that include almost everyone, or anyone
+    Static [Hashtable] $BroadSids = @{
+        "S-1-1-0"      = "Everyone"
+        "S-1-5-2"      = "Network"
+        "S-1-5-4"      = "Interactive"
+        "S-1-5-7"      = "Anonymous Logon"
+        "S-1-5-11"     = "Authenticated Users"
+        "S-1-5-15"     = "This Organization"
+        "S-1-5-32-545" = "Users"
+        "S-1-5-32-546" = "Guests"
+        "S-1-5-32-554" = "Pre-Windows 2000 Compatible Access"
+    }
+    # PROPERTIES: Static Hashtables; BroadRids holds the same for the groups of a domain, by the last part of their SIDs
+    Static [Hashtable] $BroadRids = @{
+        "513" = "Domain Users"
+        "514" = "Domain Guests"
+        "515" = "Domain Computers"
+    }
+    # METHODS: Check method; checks the permission and collects its warnings, without changing anything
+    [Void] Check([Object]$Domain) {
+        # Set properties and check the permission
+        $this.Domain    = $Domain
         $this.Validates = $this.Validate()
         # Determine if the permission does not validate
         If ($this.Validates -eq $false) {
-            # Permission does not validate; add a message and return without granting anything
+            # Permission does not validate; add a message and return
             $this.Messages.Add($this.Type + " does not validate")
+            return
+        }
+        # Iterate over the warnings
+        ForEach ($Warning in @($this.GetTargetWarning(),$this.GetIdentityWarning(),$this.GetLocalWarning())) {
+            # Determine if there is a warning
+            If ([String]::IsNullOrEmpty($Warning) -eq $false) {
+                # There is a warning; add it; a warning never stops the permission from being granted
+                $this.Warnings.Add($Warning)
+                $this.Messages.Add("WARNING: " + $Warning)
+            }
+        }
+    }
+    # METHODS: GetTargetWarning method; classes with sensitive targets replace it
+    Hidden [String] GetTargetWarning() {
+        # Return an empty string; there is no warning
+        return ""
+    }
+    # METHODS: GetLocalWarning method
+    Hidden [String] GetLocalWarning() {
+        # Determine if the identity is not a local account
+        If ([String]::IsNullOrEmpty($this.LocalName)) {
+            # Identity is not a local account; return an empty string
+            return ""
+        }
+        # Return
+        return ("the identity isn't in AD and is a local account on this computer (" + $this.LocalName + ")")
+    }
+    # METHODS: GetIdentityWarning method; classes where a very broad group is normal replace it
+    Hidden [String] GetIdentityWarning() {
+        # Control variable
+        [String] $Name = ""
+        # Determine if the identity is a well-known identity that includes almost everyone
+        If ([OZOPermission]::BroadSids.ContainsKey($this.Sid)) {
+            # Identity is well known; get its usual name
+            $Name = [OZOPermission]::BroadSids[$this.Sid]
+        # ElseIf determine if the identity is one of a domain's groups that include almost everyone
+        } ElseIf ($this.Sid -Match '^S-1-5-21-\d+-\d+-\d+-(51[345])$') {
+            # Identity is one of a domain's groups; get its usual name
+            $Name = [OZOPermission]::BroadRids[$Matches[1]]
+        }
+        # Determine if there is no name
+        If ([String]::IsNullOrEmpty($Name)) {
+            # There is no name; return an empty string
+            return ""
+        }
+        # Return
+        return ("the identity is a very broad group (" + $Name + "), so this permission reaches far more accounts than a delegation normally should")
+    }
+    # METHODS: Run method; grants a permission that Check found valid; this is the only method that calls Grant
+    [Void] Run([System.Management.Automation.PSCmdlet]$ScriptCmdlet) {
+        # Determine if the permission does not validate
+        If ($this.Validates -eq $false) {
+            # Permission does not validate; return without granting anything
             return
         }
         # Set the text for ShouldProcess, and a variable for the reason it declines
@@ -530,7 +755,7 @@ Class OZOPermission {
                 $this.Outcome = "Granted"
             } Catch {
                 # Failure; keep the Failed outcome and add a message
-                $this.Messages.Add("Error granting " + $this.Type + ". Error message is: " + $_)
+                $this.Messages.Add("Error granting " + $this.Type + ". Error message is: " + ([String]$_).Trim())
             }
         # ElseIf determine if ShouldProcess declined because of -WhatIf
         } ElseIf ($Reason -eq "WhatIf") {
@@ -553,19 +778,19 @@ Class OZOPermission {
         # Throw, because a class that doesn't replace this method has a bug
         throw "Grant is not implemented."
     }
-    # METHODS: GetIdentityDN method
-    Hidden [String] GetIdentityDN() {
+    # METHODS: GetIdentityObject method
+    Hidden [Object] GetIdentityObject() {
         # Escape the characters that are special in an LDAP filter; the backslash must be first
         [String] $Escaped = $this.Identity.Replace("\","\5c").Replace("*","\2a").Replace("(","\28").Replace(")","\29")
         # Get the AD objects with this sAMAccountName
-        [Object[]] $adObjects = @(Get-ADObject -LDAPFilter ("(sAMAccountName=" + $Escaped + ")") -ErrorAction Stop | Where-Object { $null -ne $_ })
+        [Object[]] $adObjects = @(Get-ADObject -LDAPFilter ("(sAMAccountName=" + $Escaped + ")") -Properties objectSid,sAMAccountName -ErrorAction Stop | Where-Object { $null -ne $_ })
         # Determine if there is exactly one object
         If ($adObjects.Count -eq 1) {
-            # There is exactly one object; return its distinguished name
-            return $adObjects[0].DistinguishedName
+            # There is exactly one object; return it
+            return $adObjects[0]
         }
-        # Return an empty string
-        return ""
+        # Return null
+        return $null
     }
     # METHODS: ValidateAccount method; for GPO, DFSN and DFSR permissions, whose cmdlets take an account name
     Hidden [Boolean] ValidateAccount([String]$Label) {
@@ -573,24 +798,50 @@ Class OZOPermission {
         If ([String]::IsNullOrEmpty($this.Identity)) {
             # Identity is empty or null
             $this.Messages.Add($Label + " cannot be empty or null")
+            # Return
             return $false
         }
         # Try to find the Identity in AD
         Try {
+            [Object] $adObject = $this.GetIdentityObject()
             # Determine if the Identity is the sAMAccountName of an AD object
-            If ([String]::IsNullOrEmpty($this.GetIdentityDN()) -eq $false) {
-                # Identity is in AD
+            If ($null -ne $adObject) {
+                # Identity is in AD; set properties
+                $this.Account = $this.Identity
+                $this.Sid     = [String]$adObject.objectSid
+                # Determine if the domain is known and the object belongs to it; a built-in group such as Administrators doesn't
+                If ($null -ne $this.Domain -And $this.Sid -Like "S-1-5-21-*") {
+                    # Object belongs to the domain; add the domain's name, so that a local account with the same name can't be used instead
+                    $this.Account = ([String]$this.Domain.NetBIOSName + "\" + [String]$adObject.sAMAccountName)
+                }
+                # Return
                 return $true
             }
         } Catch {
             # Failure
             $this.Messages.Add("Could not look up " + $Label + " in AD. Error message is: " + $_)
+            # Return
             return $false
         }
         # Try to translate the Identity to a SID; this accepts DOMAIN\Name, and well-known principals such as Authenticated Users, which have no sAMAccountName
         Try {
-            (New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $this.Identity).Translate([System.Security.Principal.SecurityIdentifier]) | Out-Null
+            [Object] $sidObject = (New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $this.Identity).Translate([System.Security.Principal.SecurityIdentifier])
             # Success
+            $this.Account = $this.Identity
+            $this.Sid     = [String]$sidObject
+            # Try to translate the SID back to a full name
+            Try {
+                [String] $fullName = [String]$sidObject.Translate([System.Security.Principal.NTAccount])
+                # Success; determine if the Identity is a local account, whose full name starts with this computer's name; a domain controller has none
+                If ($fullName.StartsWith(($Env:COMPUTERNAME + "\"),[System.StringComparison]::OrdinalIgnoreCase)) {
+                    # Identity is a local account; set LocalName, so that the permission has a warning
+                    $this.LocalName = $fullName
+                }
+            } Catch {
+                # Failure; the full name is needed only for a warning, so carry on without it
+                $this.LocalName = $null
+            }
+            # Return
             return $true
         } Catch {
             # Failure
@@ -603,11 +854,12 @@ Class OZOPermission {
 
 # OUDelegation class
 Class OUDelegation : OZOPermission {
-    # PROPERTIES: Hidden strings
+    # PROPERTIES: Hidden Strings; the distinguished names that AD returned
     Hidden [String] $identityDN = $null
-    # PROPERTIES: Hidden hashtables
+    Hidden [String] $targetDN   = $null
+    # PROPERTIES: Hidden Hashtables
     Hidden [Hashtable] $guidMap = @{}
-    # PROPERTIES: Static hashtables; Catalogue holds the DSACL command that grants each permission, and its arguments other than TargetDN and DelegateDN; SchemaParameter names the argument that takes the schema GUID of SchemaClass
+    # PROPERTIES: Static Hashtables; Catalogue holds the DSACL command that grants each permission, and its arguments other than TargetDN and DelegateDN; SchemaParameter names the argument that takes the schema GUID of SchemaClass
     Static [Hashtable] $Catalogue = @{
         CreateChildComputers   = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
         CreateChildContacts    = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
@@ -632,7 +884,7 @@ Class OUDelegation : OZOPermission {
         ReadBitLockerRecovery  = @{ Command = "Add-DSACLCustom";                   Arguments = @{ ActiveDirectoryRights = "ReadProperty, ExtendedRight"; AccessControlType = "Allow"; ObjectType = [Guid]::Empty; InheritanceType = "All" }; SchemaParameter = "InheritedObjectType"; SchemaClass = "msFVE-RecoveryInformation" }
         ResetUserPasswords     = @{ Command = "Add-DSACLResetPassword";            Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
     }
-    # PROPERTIES: Static hashtables; Aliases holds other names that are accepted for a permission
+    # PROPERTIES: Static Hashtables; Aliases holds other names that are accepted for a permission
     Static [Hashtable] $Aliases = @{
         DeleteChildUser = "DeleteChildUsers"
     }
@@ -645,6 +897,26 @@ Class OUDelegation : OZOPermission {
         $this.Permission  = $Permission
         $this.Description = ($Permission + " for " + $Identity + " on " + $ouDN)
         $this.guidMap     = $guidMap
+    }
+    # METHODS: GetLdapPathDN method; DSACL puts the distinguished name in an LDAP:// path, where a slash that isn't escaped ends the server name
+    Static [String] GetLdapPathDN([String]$DistinguishedName) {
+        # Return the distinguished name with its slashes escaped
+        return $DistinguishedName.Replace("/","\/")
+    }
+    # METHODS: GetTargetWarning method
+    Hidden [String] GetTargetWarning() {
+        # Determine if the target is the root of a domain
+        If ($this.targetDN -Like "DC=*") {
+            # Target is the root of a domain
+            return "the target is the root of the domain, so this permission reaches every object of its kind in the domain"
+        }
+        # Determine if the target is the Domain Controllers OU or is in it
+        If ($null -ne $this.Domain -And ("," + $this.targetDN).EndsWith(("," + $this.Domain.DomainControllersContainer),[System.StringComparison]::OrdinalIgnoreCase)) {
+            # Target is the Domain Controllers OU or is in it
+            return "the target is in the Domain Controllers OU, and whoever controls a domain controller controls the domain"
+        }
+        # Return an empty string; there is no warning
+        return ""
     }
     # METHODS: GetDefinition method
     Hidden [Hashtable] GetDefinition() {
@@ -668,10 +940,21 @@ Class OUDelegation : OZOPermission {
             $this.Messages.Add("OU cannot be empty or null")
             $Return = $false
         } Else {
-            # OU is not empty or null; try to get its ACL
+            # OU is not empty or null; try to get its ACL, with Get-ADObject because the AD: drive can't find an OU whose name contains a comma
             Try {
-                Get-Acl -Path ("AD:" + $this.Target) -ErrorAction Stop | Out-Null
-                # Success
+                # Determine if the OU is not a distinguished name; Get-ADObject also accepts a GUID, but DSACL doesn't
+                If ($this.Target -NotLike "*=*") {
+                    # OU is not a distinguished name; throw, so it is handled as a failure
+                    throw "It is not a distinguished name."
+                }
+                [Object] $ouObject = (Get-ADObject -Identity $this.Target -Properties nTSecurityDescriptor -ErrorAction Stop)
+                # Determine if the ACL can't be read
+                If ($null -eq $ouObject.nTSecurityDescriptor) {
+                    # ACL can't be read; throw, so it is handled as a failure
+                    throw "Its security descriptor can't be read."
+                }
+                # Success; keep the distinguished name that AD returned, so that what is granted is what was checked
+                $this.targetDN = $ouObject.DistinguishedName
             } Catch {
                 # Failure
                 $this.Messages.Add("Unable to obtain ACL for " + $this.Target + ". Error message is: " + $_)
@@ -686,12 +969,16 @@ Class OUDelegation : OZOPermission {
         } Else {
             # Identity is not empty or null; try to get its distinguished name, which DSACL needs
             Try {
-                $this.identityDN = $this.GetIdentityDN()
-                # Success; determine if the distinguished name is empty or null
-                If ([String]::IsNullOrEmpty($this.identityDN)) {
-                    # Distinguished name is empty or null
+                [Object] $adObject = $this.GetIdentityObject()
+                # Success; determine if the identity was not found
+                If ($null -eq $adObject) {
+                    # Identity was not found
                     $this.Messages.Add("Identity does not exist in AD")
                     $Return = $false
+                } Else {
+                    # Identity was found; set properties
+                    $this.identityDN = $adObject.DistinguishedName
+                    $this.Sid        = [String]$adObject.objectSid
                 }
             } Catch {
                 # Failure
@@ -703,6 +990,7 @@ Class OUDelegation : OZOPermission {
         If ([String]::IsNullOrEmpty($this.Permission)) {
             # Permission is null or empty
             $this.Messages.Add("Permission cannot be empty or null")
+            # Return
             return $false
         }
         # Get the definition of the permission
@@ -728,8 +1016,8 @@ Class OUDelegation : OZOPermission {
         [String] $Command = $Definition["Command"]
         [Hashtable] $Parameters = $Definition["Arguments"].Clone()
         # Add the OU and the identity
-        $Parameters["TargetDN"]   = $this.Target
-        $Parameters["DelegateDN"] = $this.identityDN
+        $Parameters["TargetDN"]   = [OUDelegation]::GetLdapPathDN($this.targetDN)
+        $Parameters["DelegateDN"] = [OUDelegation]::GetLdapPathDN($this.identityDN)
         # Determine if the permission needs the GUID of a schema class
         If ($Definition.ContainsKey("SchemaClass")) {
             # Permission needs a GUID; add it
@@ -742,8 +1030,13 @@ Class OUDelegation : OZOPermission {
 
 # GPOPermission class
 Class GPOPermission : OZOPermission {
-    # PROPERTIES: Static string arrays
+    # PROPERTIES: Static String Arrays
     Static [String[]] $Catalogue = @("GpoRead","GpoApply","GpoEdit","GpoEditDeleteModifySecurity")
+    Static [String[]] $ReadLevels = @("GpoRead","GpoApply")
+    # PROPERTIES: Static String Arrays; the GUIDs of the Default Domain Policy and the Default Domain Controllers Policy, which are the same in every domain
+    Static [String[]] $DefaultPolicies = @("31b2f340-016d-11d2-945f-00c04fb984f9","6ac1786c-016f-11d2-945f-00c04fb984f9")
+    # PROPERTIES: Hidden Strings
+    Hidden [String] $gpoId = $null
     # METHODS: Constructor method
     GPOPermission([String]$gpoName,[String]$Group,[String]$Permission) {
         # Set properties
@@ -752,6 +1045,26 @@ Class GPOPermission : OZOPermission {
         $this.Identity    = $Group
         $this.Permission  = $Permission
         $this.Description = ($Permission + " for " + $Group + " on " + $gpoName)
+    }
+    # METHODS: GetTargetWarning method
+    Hidden [String] GetTargetWarning() {
+        # Determine if the GPO is a default policy and the permission is more than reading or applying it
+        If ([GPOPermission]::DefaultPolicies -Contains $this.gpoId -And [GPOPermission]::ReadLevels -NotContains $this.Permission) {
+            # Permission allows editing a default policy
+            return "the GPO is one of the two default domain policies, and whoever can edit it can take control of the domain"
+        }
+        # Return an empty string; there is no warning
+        return ""
+    }
+    # METHODS: GetIdentityWarning method
+    Hidden [String] GetIdentityWarning() {
+        # Determine if the permission is only reading or applying the GPO, which is normal for a very broad group
+        If ([GPOPermission]::ReadLevels -Contains $this.Permission) {
+            # Permission is normal; return an empty string
+            return ""
+        }
+        # Return the warning of the base class, if any
+        return ([OZOPermission]$this).GetIdentityWarning()
     }
     # METHODS: Validate method
     Hidden [Boolean] Validate() {
@@ -765,11 +1078,15 @@ Class GPOPermission : OZOPermission {
         } Else {
             # GPO name is not null or empty; try to get the GPO
             Try {
+                [Object] $Gpo = (Get-GPO -Name $this.Target -ErrorAction Stop)
                 # Determine if no GPO was found
-                If ($null -eq (Get-GPO -Name $this.Target -ErrorAction Stop)) {
+                If ($null -eq $Gpo) {
                     # No GPO was found
                     $this.Messages.Add("GPO does not exist in AD")
                     $Return = $false
+                } Else {
+                    # GPO was found; keep its GUID
+                    $this.gpoId = [String]$Gpo.Id
                 }
             } Catch {
                 # Failure
@@ -794,7 +1111,7 @@ Class GPOPermission : OZOPermission {
     # METHODS: Grant method
     Hidden [Void] Grant() {
         # Grant the permission; -Confirm:$false because Run has already asked
-        Set-GPPermission -Name $this.Target -TargetName $this.Identity -TargetType Group -PermissionLevel $this.Permission -Confirm:$false -ErrorAction Stop | Out-Null
+        Set-GPPermission -Name $this.Target -TargetName $this.Account -TargetType Group -PermissionLevel $this.Permission -Confirm:$false -ErrorAction Stop | Out-Null
     }
 }
 
@@ -828,7 +1145,7 @@ Class DFSNRootPermission : OZOPermission {
                 }
             } Catch {
                 # Failure
-                $this.Messages.Add("DFSN root does not exist in DFS. Error message is: " + $_)
+                $this.Messages.Add("DFSN root does not exist in DFS. Error message is: " + ([String]$_).Trim())
                 $Return = $false
             }
         }
@@ -838,7 +1155,7 @@ Class DFSNRootPermission : OZOPermission {
     # METHODS: Grant method
     Hidden [Void] Grant() {
         # Grant the permission; -Confirm:$false because Run has already asked
-        Set-DfsnRoot -GrantAdminAccounts $this.Identity -Path $this.Target -Confirm:$false -ErrorAction Stop | Out-Null
+        Set-DfsnRoot -GrantAdminAccounts $this.Account -Path $this.Target -Confirm:$false -ErrorAction Stop | Out-Null
     }
 }
 
@@ -852,6 +1169,28 @@ Class DFSNFolderPermission : OZOPermission {
         $this.Identity    = $Identity
         $this.Description = ("Permission for " + $Identity + " on " + $dfsnFolder)
     }
+    # METHODS: GetIdentityWarning method
+    Hidden [String] GetIdentityWarning() {
+        # Return an empty string; seeing a folder is normal for a very broad group
+        return ""
+    }
+    # METHODS: GetTargetWarning method
+    Hidden [String] GetTargetWarning() {
+        # Try to get the folder's own permissions
+        Try {
+            # Determine if the folder has no permissions of its own
+            If (@(Get-DfsnAccess -Path $this.Target -ErrorAction Stop | Where-Object { $null -ne $_ }).Count -eq 0) {
+                # Folder has no permissions of its own, so it inherits them; warn that the first permission stops that
+                return "the folder has no view permissions of its own yet; this permission replaces the ones it inherits, so everyone else stops seeing the folder if access-based enumeration is on"
+            }
+            # Success
+        } Catch {
+            # Failure; add a message and carry on, because only the warning needs the folder's permissions
+            $this.Messages.Add("Could not read the folder's view permissions. Error message is: " + ([String]$_).Trim())
+        }
+        # Return an empty string; there is no warning
+        return ""
+    }
     # METHODS: Validate method
     Hidden [Boolean] Validate() {
         # Control variable; check the identity
@@ -861,8 +1200,13 @@ Class DFSNFolderPermission : OZOPermission {
             # Folder is null or empty
             $this.Messages.Add("DFSNFolder cannot be empty or null")
             $Return = $false
+        # ElseIf determine if the folder has wildcards; Get-DfsnFolder accepts them, but Grant-DfsnAccess doesn't
+        } ElseIf ($this.Target -Match '[*?]') {
+            # Folder has wildcards
+            $this.Messages.Add("DFSNFolder cannot contain wildcards")
+            $Return = $false
         } Else {
-            # Folder is not null or empty; try to get it
+            # Folder is not null or empty, and has no wildcards; try to get it
             Try {
                 # Determine if no folder was found
                 If ($null -eq (Get-DfsnFolder -Path $this.Target -ErrorAction Stop)) {
@@ -872,7 +1216,7 @@ Class DFSNFolderPermission : OZOPermission {
                 }
             } Catch {
                 # Failure
-                $this.Messages.Add("DFSN folder does not exist in DFS. Error message is: " + $_)
+                $this.Messages.Add("DFSN folder does not exist in DFS. Error message is: " + ([String]$_).Trim())
                 $Return = $false
             }
         }
@@ -882,12 +1226,14 @@ Class DFSNFolderPermission : OZOPermission {
     # METHODS: Grant method
     Hidden [Void] Grant() {
         # Grant the permission; -Confirm:$false because Run has already asked
-        Grant-DfsnAccess -Path $this.Target -AccountName $this.Identity -Confirm:$false -ErrorAction Stop | Out-Null
+        Grant-DfsnAccess -Path $this.Target -AccountName $this.Account -Confirm:$false -ErrorAction Stop | Out-Null
     }
 }
 
 # DFSRPermission class
 Class DFSRPermission : OZOPermission {
+    # PROPERTIES: Hidden Strings; MatchText lists the replication groups that a wildcard matches
+    Hidden [String] $MatchText = $null
     # METHODS: Constructor method
     DFSRPermission([String]$dfsrGroup,[String]$Identity) {
         # Set properties
@@ -895,6 +1241,11 @@ Class DFSRPermission : OZOPermission {
         $this.Target      = $dfsrGroup
         $this.Identity    = $Identity
         $this.Description = ("Permission for " + $Identity + " to " + $dfsrGroup)
+    }
+    # METHODS: GetTargetWarning method
+    Hidden [String] GetTargetWarning() {
+        # Return the list of replication groups, or an empty string if the target is not a wildcard
+        return $this.MatchText
     }
     # METHODS: Validate method
     Hidden [Boolean] Validate() {
@@ -908,11 +1259,16 @@ Class DFSRPermission : OZOPermission {
         } Else {
             # Replication group is not null or empty; try to get it
             Try {
+                [String[]] $groupNames = @(Get-DfsReplicationGroup -GroupName $this.Target -ErrorAction Stop | Where-Object { $null -ne $_ } | ForEach-Object { $_.GroupName })
                 # Determine if no replication group was found
-                If ($null -eq (Get-DfsReplicationGroup -GroupName $this.Target -ErrorAction Stop)) {
+                If ($groupNames.Count -eq 0) {
                     # No replication group was found
                     $this.Messages.Add("DFSR group does not exist in DFS")
                     $Return = $false
+                # ElseIf determine if the target is a wildcard
+                } ElseIf ($groupNames.Count -gt 1 -Or $groupNames[0] -ne $this.Target) {
+                    # Target is a wildcard; list the replication groups it matches, because the permission is granted on all of them
+                    $this.MatchText = ($this.Target + " matches " + $groupNames.Count + " replication group" + $(If ($groupNames.Count -ne 1) { "s" }) + ": " + ($groupNames -Join ", "))
                 }
             } Catch {
                 # Failure
@@ -926,13 +1282,20 @@ Class DFSRPermission : OZOPermission {
     # METHODS: Grant method
     Hidden [Void] Grant() {
         # Grant the permission; -Force and -Confirm:$false because Run has already asked
-        Grant-DfsrDelegation -GroupName $this.Target -AccountName $this.Identity -Force -Confirm:$false -ErrorAction Stop | Out-Null
+        Grant-DfsrDelegation -GroupName $this.Target -AccountName $this.Account -Force -Confirm:$false -ErrorAction Stop | Out-Null
     }
 }
 
 # MAIN
-# Create an OZOMain object; the constructor runs the whole process
-[OZOMain] $ozoMain = [OZOMain]::new($Configuration,$PSScriptRoot,$OutDir,$PSCmdlet)
+# Try to create an OZOMain object; the constructor runs the whole process
+Try {
+    [OZOMain] $ozoMain = [OZOMain]::new($Configuration,$PSScriptRoot,$OutDir,$PSCmdlet)
+    # Success
+} Catch {
+    # Failure; end the script with this error, which a calling script can catch, because a .NET exception would otherwise let the script run on and exit with 0
+    $global:LASTEXITCODE = 1
+    $PSCmdlet.ThrowTerminatingError($_)
+}
 # Determine if the operator wants the results on the pipeline
 If ($PassThru -eq $true) {
     # Operator wants the results; write them
@@ -940,6 +1303,13 @@ If ($PassThru -eq $true) {
 }
 # Determine if the process failed
 If ($ozoMain.Success -eq $false) {
-    # Process failed; exit with a non-zero code so callers such as scheduled tasks can detect the failure
+    # Process failed; get the first script named on the command line, which is the script that this PowerShell process was started to run, if any
+    [String] $startedScript = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -Like "*.ps1" } | Select-Object -First 1)
+    # Determine if it is this script and the process was not started with -NoExit
+    If ($startedScript -Match ('(^|[\\/])' + [Regex]::Escape((Split-Path -Path $PSCommandPath -Leaf)) + '$') -And @([Environment]::GetCommandLineArgs() | Where-Object { $_ -Match '^[-/]+noe' }).Count -eq 0) {
+        # Process was started to run this script; set its exit code, because loading ImportExcel through #Requires makes PowerShell ignore the code given to exit
+        $Host.SetShouldExit(1)
+    }
+    # Exit with a non-zero code so callers such as scheduled tasks can detect the failure
     exit 1
 }
