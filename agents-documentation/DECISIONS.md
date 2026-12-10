@@ -100,3 +100,10 @@ supersedes the old one, and note that in the old entry.
   Workstations; nothing is delegated on service accounts or `OU=Privileged`.
   `Tests/Support/` holds a copy of the other repo's example; a test fails if
   the two differ, so change both together.
+
+## D6: A custom GPO permission makes a row Failed (2026-12-10, the human)
+
+- **Decision:** confirmed what the consultant decided in D5: `GpoRead` and
+  `GpoEdit` rows fail when the group has a custom permission on the GPO.
+- **Why:** Windows grants nothing then, so "Granted" would be false.
+- **Revisit if:** `Set-GPPermission` starts to grant it or to report an error.

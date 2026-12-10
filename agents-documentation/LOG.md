@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-10
+
+- Agents: consultant
+- Released [1.0.0 on GitHub](https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/releases/tag/v1.0.0) (PR #3, merge commit `2380c5c`); `development` was rebuilt from `main`.
+- The publishing tool's `-WhatIf` run passed every check. Next: the human publishes to the Gallery.
+
 ## 2026-12-09 (third session)
 
 - Agents: consultant, Pshelly, Commela, PaulBlart, Contesta

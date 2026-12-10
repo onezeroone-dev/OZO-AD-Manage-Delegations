@@ -1,8 +1,8 @@
 # Status: resume here
 
-Last handoff: 2026-12-09 (third session)
+Last handoff: 2026-12-10
 
-**1.0.0 is ready for `merge-release`.** The human has answered every question
+**[1.0.0](https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/releases/tag/v1.0.0) is released on GitHub (2026-12-10), not yet on the Gallery.** The human has answered every question
 and the changes are made (DECISIONS.md D5). Contesta: **green and sound,
 277/277** on PowerShell 7 and Windows PowerShell 5.1; one test and two
 assertions from her findings were added afterwards and pass on both (278 now).
@@ -16,9 +16,7 @@ None.
 
 ## Next steps
 
-1. `merge-release`, **after Directory Objects 1.0.0**, because this README
-   links to that repo's example on `main`. Set the CHANGELOG's 1.0.0 dates to
-   the release date. GitHub first, because the Gallery page links to `main`.
+1. Done 2026-12-10: merged and released on GitHub.
 2. The human publishes with OZO-Publish-PowerShell 2.0.0 (the Gallery has
    0.0.1).
 3. Once 1.0.0 is on the Gallery, the human (PaulBlart and Lawra agree):
@@ -37,6 +35,4 @@ None.
 
 ## Open questions for the human
 
-1. **To confirm, not blocking:** when a group has a *custom* GPO permission,
-   Windows silently grants nothing for `GpoRead` or `GpoEdit`. The row used to
-   say Granted; the consultant made it Failed (D5). All right?
+None.
