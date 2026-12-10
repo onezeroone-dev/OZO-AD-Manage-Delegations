@@ -79,9 +79,9 @@ Describe "Script file" {
         $Parent.Clauses[0].Item2.Extent.EndOffset | Should -BeGreaterThan $Calls[0].Extent.EndOffset
     }
     It "passes -ErrorAction Stop to every call that looks up or changes the domain or writes the report" {
-        $Checked = @("Get-ADDomain", "Get-ADObject", "Get-Acl", "Get-GPO", "Get-DfsnAccess", "Get-DfsnRoot", "Get-DfsnFolder", "Get-DfsReplicationGroup", "Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation", "New-OZOADGuidMap", "Export-Excel")
+        $Checked = @("Get-ADDomain", "Get-ADObject", "Get-Acl", "Get-GPO", "Get-GPPermission", "Get-DfsnAccess", "Get-DfsnRoot", "Get-DfsnFolder", "Get-DfsReplicationGroup", "Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation", "New-OZOADGuidMap", "Export-Excel")
         $Calls = @($script:Commands | Where-Object { $Checked -contains $_.GetCommandName() -or $null -eq $_.GetCommandName() })
-        $Calls.Count | Should -Be 15
+        $Calls.Count | Should -Be 16
         ForEach ($Call in $Calls) { $Call.Extent.Text | Should -Match '-ErrorAction Stop' }
     }
 }

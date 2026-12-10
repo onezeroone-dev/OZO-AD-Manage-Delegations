@@ -1,5 +1,5 @@
 BeforeDiscovery {
-    # Set the exact call that each OU permission makes, recorded from version 0.0.2; ReadBitLockerRecovery never worked there
+    # Set the exact call that each OU permission makes, recorded from version 0.0.2; ReadBitLockerRecovery never worked there, and EnableDisable* granted more
     $Ou = "bf967aa5-0de6-11d0-a285-00aa003049e2"
     $script:OUPermissions = @(
         @{ Name = "CreateChildComputers"; Command = "Add-DSACLCreateChild"; Expected = "AccessType=Allow; ObjectTypeName=Computer" }
@@ -14,8 +14,8 @@ BeforeDiscovery {
         @{ Name = "DeleteChildUser"; Command = "Add-DSACLDeleteChild"; Expected = "AccessType=Allow; ObjectTypeName=User" }
         @{ Name = "DeleteOUs"; Command = "Add-DSACLDeleteChild"; Expected = "AccessType=Allow; ObjectTypeGuid=$Ou" }
         @{ Name = "DomainJoinComputer"; Command = "Add-DSACLJoinDomain"; Expected = "AllowCreate=True" }
-        @{ Name = "EnableDisableComputers"; Command = "Add-DSACLWriteAccountRestrictions"; Expected = "AccessType=Allow; ObjectTypeName=Computer" }
-        @{ Name = "EnableDisableUsers"; Command = "Add-DSACLWriteAccountRestrictions"; Expected = "AccessType=Allow; ObjectTypeName=User" }
+        @{ Name = "EnableDisableComputers"; Command = "Add-DSACLCustom"; Expected = "AccessControlType=Allow; ActiveDirectoryRights=WriteProperty; InheritanceType=Descendents; InheritedObjectType=bf967a86-0de6-11d0-a285-00aa003049e2; ObjectType=bf967a68-0de6-11d0-a285-00aa003049e2" }
+        @{ Name = "EnableDisableUsers"; Command = "Add-DSACLCustom"; Expected = "AccessControlType=Allow; ActiveDirectoryRights=WriteProperty; InheritanceType=Descendents; InheritedObjectType=bf967aba-0de6-11d0-a285-00aa003049e2; ObjectType=bf967a68-0de6-11d0-a285-00aa003049e2" }
         @{ Name = "FullControlComputers"; Command = "Add-DSACLFullControl"; Expected = "AccessType=Allow; ObjectTypeName=Computer" }
         @{ Name = "FullControlContacts"; Command = "Add-DSACLFullControl"; Expected = "AccessType=Allow; ObjectTypeName=Contact" }
         @{ Name = "FullControlGroups"; Command = "Add-DSACLFullControl"; Expected = "AccessType=Allow; ObjectTypeName=Group" }
@@ -136,7 +136,11 @@ Describe "OU delegations" {
         $Lookup.Count | Should -Be 1
         $Lookup[0].Data.LDAPFilter | Should -BeExactly '(sAMAccountName=a\2a\28b\29\5cc)'
     }
-    It "never grants <Permission> when the schema has no <Class> class, because it would then apply to every class" -ForEach @(
+    It "never grants <Permission> when the schema has no <Class>, because it would then apply to every class or property" -ForEach @(
+        @{ Permission = "EnableDisableComputers"; Class = "userAccountControl" }
+        @{ Permission = "EnableDisableComputers"; Class = "computer" }
+        @{ Permission = "EnableDisableUsers"; Class = "userAccountControl" }
+        @{ Permission = "EnableDisableUsers"; Class = "user" }
         @{ Permission = "ReadBitLockerRecovery"; Class = "msFVE-RecoveryInformation" }
         @{ Permission = "FullControlOUs"; Class = "organizationalUnit" }
         @{ Permission = "CreateOUs"; Class = "organizationalUnit" }
@@ -145,7 +149,11 @@ Describe "OU delegations" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions $Permission, "LinkGPO") -State @{ MissingClasses = @($Class) }
         $Run.Changes.Name | Should -Be "Add-DSACLLinkGPO"
         $Run.ExitCode | Should -Be 1
-        (Get-OZOTestRows -Run $Run)[0].Messages | Should -Match ("no class named " + $Class)
+        (Get-OZOTestRows -Run $Run)[0].Messages | Should -Match ("no class or attribute named " + $Class)
+        # -WhatIf says so too
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions $Permission) -State @{ MissingClasses = @($Class) } -ArgumentList "-WhatIf" -PassThru
+        $Run.Results[0].Outcome | Should -Be "Failed"
+        $Run.ExitCode | Should -Be 1
     }
     It "carries on without the schema map when it can't be read, and exits 1" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions "FullControlOUs", "LinkGPO") -State @{ SchemaFails = "true" }
@@ -749,6 +757,111 @@ Describe "Audit trail" {
     }
 }
 
+Describe "Log of each grant" {
+    It "logs every grant, right after it, in the event log only" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType
+        $Logged = @($Run.Log | Where-Object { $_.Message -like "Granted *" })
+        $Logged.Message | Should -Be @("Granted OU delegation: FullControlUsers for Delegates on OU=A,DC=contoso,DC=com", "Granted GPO permission: GpoEdit for Delegates on Test GPO", "Granted DFSN root permission: Permission for Delegates on \\contoso.com\Root", "Granted DFSN folder permission: Permission for Delegates on \\contoso.com\Root\Folder", "Granted DFSR permission: Permission for Delegates to RG1")
+        @($Logged.Level | Sort-Object -Unique) | Should -Be @("Information")
+        @($Logged.Console | Sort-Object -Unique) | Should -Be @("off")
+        # Each message follows its own change, and comes before the next one
+        $Order = @($Run.Records | Where-Object { $_.Kind -eq "Change" -or ($_.Kind -eq "Log" -and $_.Data.Message -like "Granted *") } | ForEach-Object { $_.Kind })
+        $Order | Should -Be @("Change", "Log", "Change", "Log", "Change", "Log", "Change", "Log", "Change", "Log")
+        # Every other message still reaches the console
+        $Others = @($Run.Log | Where-Object { $_.Message -notlike "Granted *" })
+        $Others.Count | Should -BeGreaterThan 3
+        @($Others.Console | Sort-Object -Unique) | Should -Be @("on")
+    }
+    It "logs no grant with -WhatIf, when it's declined, or when it fails" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-WhatIf"
+        $Run.Log.Count | Should -BeGreaterThan 3
+        @($Run.Log.Message -like "Granted *").Count | Should -Be 0
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -ArgumentList "-Confirm" -StandardInput "N`r`nY`r`nN`r`nN`r`nN`r`nY`r`n"
+        @($Run.Log.Message -like "Granted *") | Should -Be @("Granted GPO permission: GpoEdit for Delegates on Test GPO")
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ FailTargets = @("Test GPO") }
+        @($Run.Log.Message -like "Granted *").Count | Should -Be 4
+        @($Run.Log.Message -like "Granted GPO*").Count | Should -Be 0
+    }
+    It "still grants, reports and exits 0 when logging a grant fails, and shows the message" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ LogStops = @("Granted") } -PassThru
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 5
+        $Run.Sheets.Count | Should -Be 5
+        $Run.Results.Outcome | Should -Be @("Granted", "Granted", "Granted", "Granted", "Granted")
+        ForEach ($Result in $Run.Results) { $Result.Messages.Count | Should -Be 0 }
+        ($Run.StdOut -replace '\s+', ' ') | Should -Match "Granted GPO permission: GpoEdit for Delegates on Test GPO"
+        # The console is on again for the last message
+        $Run.Log[-1].Console | Should -Be "on"
+    }
+}
+
+Describe "Permissions that a group already has on a GPO" {
+    BeforeAll {
+        # The SID of every fake identity that isn't special
+        $script:Sid = "S-1-5-21-1-2-3-1105"
+    }
+    It "says that <Held> was kept when <Permission> is granted" -ForEach @(
+        @{ Permission = "GpoRead"; Held = "GpoApply"; Levels = @("GpoApply") }
+        @{ Permission = "GpoRead"; Held = "GpoEdit"; Levels = @("GpoEdit") }
+        @{ Permission = "GpoRead"; Held = "GpoEditDeleteModifySecurity"; Levels = @("GpoApply", "GpoEditDeleteModifySecurity") }
+        @{ Permission = "GpoRead"; Held = "GpoApply"; Levels = @("GpoCustom", "GpoApply") }
+        @{ Permission = "gpoedit"; Held = "GpoEditDeleteModifySecurity"; Levels = @("GpoEditDeleteModifySecurity") }
+    ) {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @($Permission) }) } -State @{ GpoLevels = @($Levels | ForEach-Object { $script:Sid + "|" + $_ }) } -ArgumentList $Extra -PassThru
+            $Run.ExitCode | Should -Be 0
+            $Run.Results[0].Outcome | Should -Be $(If ($Extra.Count -eq 0) { "Granted" } Else { "WhatIf" })
+            $Run.Changes.Count | Should -Be (1 - $Extra.Count)
+            $Run.Results[0].Messages.Count | Should -Be (1 + $Extra.Count)
+            $Run.Results[0].Messages[0] | Should -BeExactly ("The group already has the higher permission " + $Held + " on this GPO, which is kept")
+            # The log of the grant says so too
+            @($Run.Log.Message -like ("Granted GPO permission: *: The group already has the higher permission " + $Held + "*")).Count | Should -Be (1 - $Extra.Count)
+        }
+    }
+    It "says nothing when <Permission> is granted to a group that has <Levels>" -ForEach @(
+        @{ Permission = "GpoRead"; Levels = @() }
+        @{ Permission = "GpoRead"; Levels = @("GpoRead") }
+        @{ Permission = "GpoApply"; Levels = @("GpoEditDeleteModifySecurity") }
+        @{ Permission = "GpoApply"; Levels = @("GpoCustom") }
+        @{ Permission = "GpoEdit"; Levels = @("GpoEdit") }
+        @{ Permission = "GpoEdit"; Levels = @("GpoApply") }
+        @{ Permission = "GpoEditDeleteModifySecurity"; Levels = @("GpoCustom") }
+        @{ Permission = "GpoRead"; Levels = @("GpoEdit|denied") }
+    ) {
+        # Another group's permissions are there too
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @($Permission) }) } -State @{ GpoLevels = @("S-1-5-21-1-2-3-999|GpoEditDeleteModifySecurity", "S-1-5-21-1-2-3-998|GpoCustom") + @($Levels | ForEach-Object { $script:Sid + "|" + $_ }) } -PassThru
+        $Run.Results[0].Outcome | Should -Be "Granted"
+        $Run.Results[0].Messages.Count | Should -Be 0
+    }
+    It "fails <_> for a group that has a custom permission, because Set-GPPermission keeps that and grants nothing" -ForEach @("GpoRead", "GpoEdit") {
+        ForEach ($Extra in @(@(), @("-WhatIf"))) {
+            $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @($_, "GpoApply") }) } -State @{ GpoLevels = @($script:Sid + "|GpoCustom") } -ArgumentList $Extra -PassThru
+            $Run.ExitCode | Should -Be 1
+            $Run.Results[0].Validates | Should -BeFalse
+            $Run.Results[0].Success | Should -BeFalse
+            $Run.Results[0].Outcome | Should -Be "Failed"
+            $Run.Results[0].Messages[0] | Should -BeLike ("The group already has a custom permission on this GPO, so " + $_ + " can't be granted*")
+            @($Run.Changes | ForEach-Object { $_.Data.PermissionLevel }) | Should -Not -Contain $_
+            @($Run.Lookups | Where-Object { $_.Name -eq "Get-GPPermission" } | ForEach-Object { $_.Data.Name }) | Should -Be @("Test GPO")
+            # The other permission is still granted
+            $Run.Results[1].Outcome | Should -Be $(If ($Extra.Count -eq 0) { "Granted" } Else { "WhatIf" })
+            $Run.Changes.Count | Should -Be (1 - $Extra.Count)
+        }
+    }
+    It "fails GpoEdit for a group that has GpoApply beside a custom permission" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @("GpoEdit") }) } -State @{ GpoLevels = @(($script:Sid + "|GpoCustom"), ($script:Sid + "|GpoApply")) } -PassThru
+        $Run.Results[0].Outcome | Should -Be "Failed"
+        $Run.Changes.Count | Should -Be 0
+    }
+    It "grants the permission, with a message, when the GPO's permissions can't be read" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Delegates"); Permissions = @("GpoRead") }) } -State @{ GpoLevelsFail = "true" } -PassThru
+        $Run.ExitCode | Should -Be 0
+        $Run.Changes.Count | Should -Be 1
+        $Run.Results[0].Outcome | Should -Be "Granted"
+        $Run.Results[0].Messages | Should -Be "Could not read the GPO's permissions. Error message is: The permissions can't be read."
+    }
+}
+
 Describe "Text that Excel would run" {
     It "isn't written to the report as a formula or a hyperlink, and -PassThru returns it unchanged" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions '=HYPERLINK(1)', "LinkGPO") -PassThru
@@ -994,40 +1107,93 @@ Describe "Example configuration" {
     BeforeAll {
         $script:ExampleText = Get-Content -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath "..\..\ozo-ad-manage-delegations-EXAMPLE.json") -Raw
         $script:Example = $script:ExampleText | ConvertFrom-Json
+        # A copy of the example of OZO-AD-Manage-Directory-Objects, which makes the objects that this example names
+        $script:ObjectsPath = (Join-Path -Path $PSScriptRoot -ChildPath "..\Support\ozo-ad-manage-directory-objects-EXAMPLE.json")
+        $script:Objects = Get-Content -LiteralPath $script:ObjectsPath -Raw | ConvertFrom-Json
+        # Returns every way that the holder of one permission in a configuration could take another: a group that holds rights, or an account in one, that is in an OU where somebody else's permission reaches it
+        Function Get-Leak {
+            Param ($Delegations, $Objects)
+            # Get the identities that hold rights; the members of the local administrators groups hold rights on computers
+            $Holders = @($Delegations.ADOUDelegations.Identities) + @($Delegations.ADGPOPermissions.GroupNames) + @($Delegations.ADDFSNRootPermissions.Identities) + @($Delegations.ADDFSNFolderPermissions.Identities) + @($Delegations.ADDFSRPermissions.Identities)
+            $Holders += @($Objects.ADGroups.Name | Where-Object { $_ -like "* Local Administrators" })
+            # Add the groups that are members of those, at any level
+            Do {
+                $Added = @($Objects.ADGroups | Where-Object { $Holders -notcontains $_.Name -and @($_.Groups | Where-Object { $Holders -contains $_ }).Count -gt 0 } | ForEach-Object { $_.Name })
+                $Holders += $Added
+            } While ($Added.Count -gt 0)
+            # Get the OUs that permissions reach; whoever can edit a GPO controls what is in the OUs that it's linked to
+            $Reached = @($Delegations.ADOUDelegations.OUs)
+            ForEach ($Entry in @($Delegations.ADGPOPermissions | Where-Object { @($_.Permissions -like "GpoEdit*").Count -gt 0 })) {
+                $Reached += @($Objects.ADGroupPolicyObjects | Where-Object { $Entry.GPONames -contains $_.Name } | ForEach-Object { $_.Links })
+            }
+            # Get the places where nothing may reach
+            $Places = @($Objects.ADGroups | Where-Object { $Holders -contains $_.Name } | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; Path = $_.Path } })
+            $Places += @($Objects.ADUsers | Where-Object { $Holders -contains $_.SamAccountName -or @($_.Groups | Where-Object { $Holders -contains $_ }).Count -gt 0 } | ForEach-Object { [PSCustomObject]@{ Name = $_.SamAccountName; Path = $_.Path } })
+            $Places += @(@($Objects.ADDefaultObjectsOUs.Groups, $Objects.ADDefaultObjectsOUs.Users) | ForEach-Object { [PSCustomObject]@{ Name = "the domain's default objects"; Path = $_ } })
+            ForEach ($Place in $Places) {
+                ForEach ($OU in $Reached) {
+                    If (("," + $Place.Path).EndsWith(("," + $OU), [StringComparison]::OrdinalIgnoreCase)) { $Place.Name + " in " + $OU }
+                }
+            }
+        }
+    }
+    It "lets no delegate group raise its own rights: nothing that holds rights is where another permission reaches" {
+        $script:Objects.ADGroups.Count | Should -BeGreaterThan 5
+        $script:Objects.ADUsers.Count | Should -BeGreaterThan 3
+        @(Get-Leak -Delegations $script:Example -Objects $script:Objects) | Should -BeNullOrEmpty
+    }
+    It "would fail that test if <Case>" -ForEach @(
+        @{ Case = "a delegate group were in a delegated OU"; Expected = "IT People Delegates in OU=IT,OU=Groups,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADGroups | Where-Object { $_.Name -eq "IT People Delegates" }).Path = "ou=it,OU=Groups,DC=contoso,DC=com" } }
+        @{ Case = "a delegate group were below a delegated OU"; Expected = "DFS Delegates in OU=IT,OU=Groups,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADGroups | Where-Object { $_.Name -eq "DFS Delegates" }).Path = "OU=X,OU=Y,OU=IT,OU=Groups,DC=contoso,DC=com" } }
+        @{ Case = "a local administrators group were in a delegated OU"; Expected = "IT Servers Local Administrators in OU=IT,OU=Groups,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADGroups | Where-Object { $_.Name -eq "IT Servers Local Administrators" }).Path = "OU=IT,OU=Groups,DC=contoso,DC=com" } }
+        @{ Case = "an everyday account were in a delegate group"; Expected = "drichards in OU=IT,OU=People,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADUsers | Where-Object { $_.SamAccountName -eq "drichards" }).Groups = @("IT Share Modify", "DFS Delegates") } }
+        @{ Case = "a share group were in a delegate group"; Expected = "IT Share Read in OU=IT,OU=Groups,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADGroups | Where-Object { $_.Name -eq "IT Share Read" }).Groups = @("IT People Delegates") } }
+        @{ Case = "the Privileged OU were delegated"; Expected = "adm-phardy in OU=Privileged,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $O; $D.ADOUDelegations[0].OUs = @("OU=Privileged,DC=contoso,DC=com") } }
+        @{ Case = "the domain were delegated"; Expected = "adm-phardy in DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $O; $D.ADOUDelegations[0].OUs = @("DC=contoso,DC=com") } }
+        @{ Case = "the OU of the default groups were delegated"; Expected = "the domain's default objects in OU=Domain Groups,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $O; $D.ADOUDelegations[0].OUs = @("OU=Domain Groups,DC=contoso,DC=com") } }
+        @{ Case = "a GPO that delegates edit were linked to the admin accounts"; Expected = "adm-phardy in OU=Accounts,OU=Privileged,DC=contoso,DC=com"; Change = { Param ($D, $O) $null = $D; ($O.ADGroupPolicyObjects | Where-Object { $_.Name -eq "IT People Settings" }).Links += "OU=Accounts,OU=Privileged,DC=contoso,DC=com" } }
+    ) {
+        $D = $script:Example | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $O = $script:Objects | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        & $Change $D $O
+        @(Get-Leak -Delegations $D -Objects $O) | Should -Contain $Expected
+    }
+    It "names only groups, OUs and GPOs that the example of OZO-AD-Manage-Directory-Objects makes" {
+        $Identities = @($script:Example.ADOUDelegations.Identities) + @($script:Example.ADGPOPermissions.GroupNames) + @($script:Example.ADDFSNRootPermissions.Identities) + @($script:Example.ADDFSNFolderPermissions.Identities) + @($script:Example.ADDFSRPermissions.Identities)
+        $Identities.Count | Should -BeGreaterThan 5
+        ForEach ($Identity in $Identities) { $script:Objects.ADGroups.Name | Should -Contain $Identity }
+        $OUs = @($script:Objects.ADOrganizationalUnits | ForEach-Object { "OU=" + $_.Name + "," + $_.Path })
+        @($script:Example.ADOUDelegations.OUs).Count | Should -BeGreaterThan 2
+        ForEach ($OU in $script:Example.ADOUDelegations.OUs) { $OUs | Should -Contain $OU }
+        @($script:Example.ADGPOPermissions.GPONames).Count | Should -BeGreaterThan 2
+        ForEach ($GPO in $script:Example.ADGPOPermissions.GPONames) { $script:Objects.ADGroupPolicyObjects.Name | Should -Contain $GPO }
+    }
+    It "is tested with the current example of OZO-AD-Manage-Directory-Objects" {
+        $Original = Join-Path -Path $PSScriptRoot -ChildPath "..\..\..\OZO-AD-Manage-Directory-Objects\ozo-ad-manage-directory-objects-EXAMPLE.json"
+        If ((Test-Path -LiteralPath $Original -PathType Leaf) -eq $false) { Set-ItResult -Skipped -Because "OZO-AD-Manage-Directory-Objects isn't cloned beside this repository"; return }
+        # Compare without line endings, which Git may change
+        ((Get-Content -LiteralPath $script:ObjectsPath) -join "`n") | Should -BeExactly ((Get-Content -LiteralPath $Original) -join "`n") -Because "Tests\Support holds a copy of it, which must be updated when it changes"
+    }
+    It "shows every section, with a description of each entry that names its group" {
+        ForEach ($Section in @("ADOUDelegations", "ADGPOPermissions", "ADDFSNRootPermissions", "ADDFSNFolderPermissions", "ADDFSRPermissions")) {
+            @($script:Example.$Section).Count | Should -BeGreaterThan 0 -Because $Section
+            ForEach ($Entry in $script:Example.$Section) {
+                $Group = If ($Section -eq "ADGPOPermissions") { $Entry.GroupNames } Else { $Entry.Identities }
+                @($Group).Count | Should -Be 1
+                $Entry.Description | Should -Match ("\b" + [Regex]::Escape(@($Group)[0]) + "\b")
+            }
+        }
     }
     It "never grants control of the default domain policies, which would be equivalent to Domain Admin" {
-        $Names = @($script:Example.ADGPOPermissions | ForEach-Object { $_.GPONames })
-        $Names.Count | Should -BeGreaterThan 40
-        $Names | Should -Not -Contain "Default Domain Policy"
-        $Names | Should -Not -Contain "Default Domain Controllers Policy"
         $script:ExampleText | Should -Not -Match 'Default Domain (Controllers )?Policy'
     }
-    It "delegates each OU to its own group, with the permission for its kind of object" {
-        $Kinds = @{ Groups = "FullControlGroups"; People = "FullControlUsers"; Servers = "FullControlComputers"; "Service Accounts" = "FullControlUsers"; Workstations = "FullControlComputers" }
-        $Departments = @("All", "Administration", "Development", "Finance", "Human Resources", "IT", "Marketing", "Operations")
-        # Set the delegations that the example must hold, named as the groups and OUs in OZO-AD-Manage-Directory-Objects are
-        $Expected = @(ForEach ($Department in $Departments) {
-            ForEach ($Kind in $Kinds.Keys) {
-                $Path = If ($Department -eq "All") { "OU=" + $Kind } Else { "OU=" + $Department + ",OU=" + $Kind }
-                $Department + " " + $Kind + " Delegates|" + $Kinds[$Kind] + "|" + $Path + ",DC=contoso,DC=com"
-            }
-        })
-        $Actual = @(ForEach ($Entry in $script:Example.ADOUDelegations) {
-            ($Entry.Identities -join ",") + "|" + ($Entry.Permissions -join ",") + "|" + ($Entry.OUs -join ";")
-            # The description names the same group
-            $Entry.Description | Should -Match ([Regex]::Escape($Entry.Identities[0]) + " group$")
-        })
-        $Expected.Count | Should -Be 40
-        @($Actual | Sort-Object) | Should -BeExactly @($Expected | Sort-Object)
-    }
-    It "gives each department's GPOs to that department's group" {
-        $Entries = @($script:Example.ADGPOPermissions | Where-Object { $_.GroupNames -notcontains "All GPO Delegates" })
-        $Entries.Count | Should -Be 7
-        ForEach ($Entry in $Entries) {
-            $Entry.GroupNames.Count | Should -Be 1
-            $Department = $Entry.GroupNames[0] -replace ' GPO Delegates$', ''
-            $Entry.GPONames | Should -Be @(($Department + " People Settings"), ($Department + " Servers Settings"), ($Department + " Workstations Settings"))
-        }
+    It "grants narrow permissions: no full control, and joining computers only in a staging OU" {
+        @($script:Example.ADOUDelegations.Permissions -like "FullControl*").Count | Should -Be 0
+        $Joins = @($script:Example.ADOUDelegations | Where-Object { $_.Permissions -contains "DomainJoinComputer" })
+        $Joins.Count | Should -Be 1
+        $Joins[0].OUs | Should -Be "OU=Staging,OU=Workstations,DC=contoso,DC=com"
+        # Nothing is delegated on the service accounts
+        @($script:Example.ADOUDelegations.OUs -like "*OU=Service Accounts,*").Count | Should -Be 0
     }
     It "names a folder, not a root, in each DFSN folder permission" {
         $Folders = @($script:Example.ADDFSNFolderPermissions | ForEach-Object { $_.DFSNFolders })
@@ -1035,7 +1201,7 @@ Describe "Example configuration" {
         # A root is \\domain\root; a folder is below it
         ForEach ($Folder in $Folders) { $Folder | Should -Match '^\\\\[^\\]+\\[^\\]+\\[^\\]+' }
     }
-    It "passes validation: every row is granted" {
+    It "passes validation: every row is granted, with no warning" {
         # Count the rows that the example defines
         $Count = 0
         ForEach ($Entry in $script:Example.ADOUDelegations) { $Count += $Entry.OUs.Count * $Entry.Identities.Count * $Entry.Permissions.Count }
@@ -1043,10 +1209,11 @@ Describe "Example configuration" {
         ForEach ($Entry in $script:Example.ADDFSNRootPermissions) { $Count += $Entry.DFSNRoots.Count * $Entry.Identities.Count }
         ForEach ($Entry in $script:Example.ADDFSNFolderPermissions) { $Count += $Entry.DFSNFolders.Count * $Entry.Identities.Count }
         ForEach ($Entry in $script:Example.ADDFSRPermissions) { $Count += $Entry.DFSRGroups.Count * $Entry.Identities.Count }
-        $Count | Should -BeGreaterThan 80
+        $Count | Should -BeGreaterThan 10
         $Run = Invoke-OZOScriptUnderTest -Configuration $script:ExampleText
         $Run.ExitCode | Should -Be 0
         $Run.Changes.Count | Should -Be $Count
         @(Get-OZOTestRows -Run $Run | Where-Object { $_.Success -ne $true }).Count | Should -Be 0
+        @($Run.Log | Where-Object { $_.Level -eq "Warning" }).Count | Should -Be 0
     }
 }

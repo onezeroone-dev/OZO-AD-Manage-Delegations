@@ -38,6 +38,7 @@ If you already have an earlier version of a module, update it with `Update-Modul
 ### Upgrading from version 0.0.1 or 0.0.2
 - **`-WhatIf` really changed permissions in those versions.** If you ever used it, check what it granted.
 - **Their example gave the All GPO Delegates group control of the two default domain policies,** which amounts to control of the domain. If you used it, remove that permission by hand.
+- **`EnableDisableComputers` and `EnableDisableUsers` now grant less,** but the wider permission that an earlier version granted stays until you remove it. To find it, open each OU's *Advanced* security settings, as described in [Removing a permission](#removing-a-permission), and look for an entry that allows a delegate to write *account restrictions*. `DomainJoinComputer` makes the same entry for computers, and still needs it.
 - **Version 1.0.0 doesn't remove anything that an earlier version granted.** See [Removing a permission](#removing-a-permission).
 - **The default configuration file is now `ozo-ad-manage-delegations.json`.** If it doesn't exist, the script still uses the old default, `ad-create-delegations.json`, and logs a warning.
 
@@ -48,6 +49,9 @@ The [change log](CHANGELOG.md) lists every change.
 - **Keep administrators' accounts, computers and groups out of delegated OUs.** A help desk that can reset an administrator's password can become that administrator. Active Directory protects only some of its own administrative groups, such as Domain Admins, and their members. It doesn't protect groups that you made.
 - **Don't delegate group permissions on the OU that `ADDefaultObjectsOUs` names,** if you use that section of the configuration for OZO AD Manage Directory Objects. It moves the domain's default groups to that OU. Active Directory protects Domain Admins and similar groups, but not others, such as Group Policy Creator Owners and DnsAdmins.
 - **Keep the delegate groups themselves out of delegated OUs.** Otherwise, someone who can change a group's members can add themselves to a more powerful one.
+- **Remember who can edit each GPO.** Anyone who can edit a GPO controls the computers that it's linked to, and can act as the users who get its settings. Keep servers that control the domain, such as those for certificate services, out of OUs that such a GPO is linked to.
+- **Use administrators' accounts only on computers that delegates don't control.** Whoever controls a computer can misuse the accounts that sign in to it. Don't type an administrator's password in an ordinary account's session either.
+- **Before you move a computer out of a staging OU, check its owner and its permissions.** The person who joined it usually owns it, and so still controls it after the move. Make Domain Admins the owner.
 - **Remember the sub-OUs.** Every OU permission is inherited by everything below the OU, at every level, including what's added later.
 - **List everyone who should see a [DFS folder](#dfs-folders),** because its first permission can hide it from everyone else.
 - **Grant permissions to groups made for the purpose,** and review their members.
@@ -139,31 +143,32 @@ Use these names in the `Permissions` list of an `ADOUDelegations` entry. **Every
 |`DeleteChildGroups`|Delete every group.|
 |`DeleteChildUsers`|Delete every user. `DeleteChildUser` is also accepted.|
 |`DeleteOUs`|Delete the OUs below the named OU, but not the named OU itself.|
-|`DomainJoinComputer`|Create computers and join them to the domain. **Also take over every computer that's already there:** reset its password, change its service principal names (SPNs) and DNS host name to anything, and change all of its [account restrictions](#account-restrictions). Use it only on a staging OU that holds nothing but new computers.|
-|`EnableDisableComputers`|Enable and disable every computer, and change the rest of its [account restrictions](#account-restrictions), **which is likely to be enough to take it over.**|
-|`EnableDisableUsers`|Enable and disable every user, and change the rest of its [account restrictions](#account-restrictions), **which is likely to be enough to take over a service account.**|
+|`DomainJoinComputer`|Create computers and join them to the domain. **Also take over every computer that's already there:** reset its password, change its service principal names (SPNs) and DNS host name to anything, and change its account restrictions ([more below](#more-about-ou-permissions)). Use it only on a staging OU that holds nothing but new computers.|
+|`EnableDisableComputers`|Enable and disable every computer, and change [some other account settings](#more-about-ou-permissions).|
+|`EnableDisableUsers`|Enable and disable every user, and change [some other account settings](#more-about-ou-permissions), **including ones that weaken its password.**|
 |`FullControlComputers`|Do anything to every computer, including changing its permissions and owner. **This includes taking it over,** and reading local administrator passwords that Windows LAPS (Local Administrator Password Solution) stores unencrypted.|
 |`FullControlContacts`|Do anything to every contact, including changing its permissions and owner.|
 |`FullControlGroups`|Do anything to every group, including changing its permissions and owner. **This includes adding anyone to it.**|
 |`FullControlOUs`|Do anything to the OUs below the named OU, but not to the named OU itself. **The holder can grant themselves any permission on everything in those OUs.**|
 |`FullControlUsers`|Do anything to every user, including changing its permissions and owner. **This includes resetting anyone's password and signing in as them.**|
-|`LinkGPO`|Link GPOs to every OU, and unlink, disable or enforce the links that are there. Someone who can also edit a GPO can run their own code on every computer in those OUs, by linking it.|
+|`LinkGPO`|Link GPOs to every OU, and unlink, disable or enforce the links that are there. Someone who can also edit a GPO can run their own code on every computer in those OUs, and as every user in them, by linking it.|
 |`ModifyGroupMembership`|Add anyone to, or remove anyone from, every group.|
 |`ReadBitLockerRecovery`|Read the BitLocker recovery passwords of every computer, including servers.|
 |`ResetUserPasswords`|Reset the password of every user, including IT administrators, and so sign in as them.|
 
+#### More about OU permissions
+- **`EnableDisableComputers` and `EnableDisableUsers` allow more than enabling and disabling,** because Active Directory keeps that setting in one attribute, `userAccountControl`, with several others. The holder can also:
+  - let an account have no password, or one that never expires
+  - store its password with reversible encryption, or limit it to weak DES encryption
+  - turn off Kerberos preauthentication, which lets an attacker guess the password offline
+  - require a smart card, or stop requiring one
+  - mark the account as sensitive, which stops it from being delegated, or remove that mark
+
+  On their own, these permissions don't allow making an account trusted for delegation, or changing its password, expiry date, SPNs or `msDS-AllowedToActOnBehalfOfOtherIdentity`.
+- **`DomainJoinComputer` lets its holder change all of a computer's *account restrictions*,** a set of properties that Active Directory treats as one. It includes `msDS-AllowedToActOnBehalfOfOtherIdentity`, which controls which other accounts may act on the computer in someone else's name (resource-based constrained delegation). Changing that is likely to be enough to take the computer over.
 - **Whoever creates an object owns it,** and an owner can change its permissions.
 - **On Windows Server 2025 domain controllers,** being able to create OUs, or having full control of them, can allow misuse of delegated managed service accounts (dMSAs). Keep domain controllers patched.
 - **To let someone move objects between OUs,** grant the full control permission for that kind of object on the old OU, and the create permission on the new one. The delete and create permissions alone aren't enough, because a move also writes the object's `name` and `cn` (for an OU, `name` and `ou`).
-
-### Account restrictions
-`DomainJoinComputer`, `EnableDisableComputers` and `EnableDisableUsers` grant the right to change all of an account's *account restrictions*. This is a set of properties that Active Directory treats as one, and it holds more than whether the account is enabled:
-
-- `userAccountControl`, which also holds other security settings, such as whether the account needs a password
-- the account's expiry date
-- `msDS-AllowedToActOnBehalfOfOtherIdentity`, which controls resource-based constrained delegation: which other accounts may act on this computer or service in someone else's name
-
-With the last one, someone who can enable and disable a computer can likely gain full control of it. The same goes for a user account that has a service principal name, as service accounts often do. Give these permissions only to people you'd trust to control those computers and accounts.
 
 ### GPO permissions
 Use these names in the `Permissions` list of an `ADGPOPermissions` entry. They can be granted only to groups.
@@ -177,16 +182,20 @@ Use these names in the `Permissions` list of an `ADGPOPermissions` entry. They c
 
 **On the Default Domain Policy or the Default Domain Controllers Policy, `GpoEdit` or higher is equivalent to Domain Admin.** So is editing any other GPO that's linked to the root of the domain or to the Domain Controllers OU, and the script doesn't warn about those.
 
-A group that already has a higher permission on the GPO keeps it, and the result still says that the permission was granted.
+If the group already has another permission on the GPO:
+
+- **A higher one is kept.** The result still says that the permission was granted, and its messages say which one was kept.
+- **`GpoApply` is separate from the editing permissions,** so a group can have both.
+- **If it's a custom one, `GpoRead` and `GpoEdit` fail,** because Windows keeps the custom one and grants nothing. Change the group's permissions in Group Policy Management.
 
 ### DFS permissions
 These entries have no `Permissions` list.
 
 |Section|What the holder can do|
 |-------|----------------------|
-|`ADDFSNRootPermissions`|Administer the namespace: add, change and remove its folders and the shares that they point to. Its other administrators stay as they are.|
+|`ADDFSNRootPermissions`|Administer the namespace: add, change and remove its folders and the shares that they point to. **The holder can send everyone who opens a folder to a server of their choice,** which could capture their sign-ins or replace their files. The namespace's other administrators stay as they are.|
 |`ADDFSNFolderPermissions`|See the folder in the namespace. This doesn't affect the permissions on the files in it. **It can hide the folder from everyone else:** see [DFS folders](#dfs-folders).|
-|`ADDFSRPermissions`|Administer the replication group.|
+|`ADDFSRPermissions`|Administer the replication group, including choosing which servers and folders it replicates.|
 
 The name of a replication group can hold the wildcard `*`, which grants the permission on **every** group that matches. The script logs a warning that lists them, so run [Example 1](#example-1-show-what-would-be-granted) first.
 
@@ -225,9 +234,16 @@ The script uses the sections in this table. Every section is optional, and the s
 - In JSON, write each backslash twice: `"\\\\contoso.com\\Shares"` or `"CONTOSO\\name"`.
 
 ### The example file
-[ozo-ad-manage-delegations-EXAMPLE.json](ozo-ad-manage-delegations-EXAMPLE.json) shows every section. **It's an example of the format, not a model for a production domain:** several of its delegate groups could add themselves to other privileged groups.
+[ozo-ad-manage-delegations-EXAMPLE.json](ozo-ad-manage-delegations-EXAMPLE.json) shows every section, for one IT department. No group in it can change its own members or permissions, or those of another delegate group. Some can still gain more indirectly, through the people, computers and shares that they control. **Still, change the names and review every entry before you use it.**
 
-It matches the [example for OZO AD Manage Directory Objects](https://github.com/onezeroone-dev/OZO-AD-Manage-Directory-Objects/blob/main/ozo-ad-manage-directory-objects-EXAMPLE.json) only for the IT department. If you run the two examples in order, the entries for every other department, and for the groups whose names start with "All", fail because their groups, OUs or GPOs don't exist.
+It matches the [example for OZO AD Manage Directory Objects](https://github.com/onezeroone-dev/OZO-AD-Manage-Directory-Objects/blob/main/ozo-ad-manage-directory-objects-EXAMPLE.json). Run that one first, then this one; only the three DFS permissions fail, until you create the namespace, folder and replication group that they name.
+
+The two examples are designed to keep delegates away from what could raise their rights:
+
+- **Everything privileged is in `OU=Privileged`:** the delegate groups and the administrators' accounts. Nothing is delegated there, and no GPO that a delegate can edit is linked there.
+- **Administrators have two accounts:** an ordinary one, and one whose name starts with `adm-`, which holds the rights.
+- **New workstations are joined in a staging OU,** because `DomainJoinComputer` is too powerful for an OU that's in use.
+- **Nothing is delegated on the service accounts.**
 
 ## Outputs
 ### Excel report
@@ -259,7 +275,7 @@ Messages are written to the Windows Event Log:
 - If the [One Zero One event provider](https://github.com/onezeroone-dev/OZO-Windows-Event-Log-Provider-Setup/blob/main/README.md) is installed, in *Applications and Services Logs > One Zero One > Operational*.
 - Otherwise, in *Applications and Services Logs > Microsoft > Windows > PowerShell > Operational*, as event 4100.
 
-In an interactive session, they're also written to the console.
+In an interactive session, they're also written to the console, with one exception: each permission is logged as soon as it's granted, in the event log only. That leaves a record even if something stops the run.
 
 ## Notes
 - The script grants OU permissions first, then those on GPOs, DFS namespaces, DFS folders and DFS Replication groups.

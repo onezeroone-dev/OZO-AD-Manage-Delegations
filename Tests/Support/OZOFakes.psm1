@@ -13,14 +13,15 @@
     - FailTargets: changing the target fails.
     - HiddenTargets: looking up the OU finds it without its security descriptor.
     - UnwritableFolders: Test-OZOPath returns False; * stands for every folder.
-    - MissingClasses: names left out of the schema map.
+    - MissingClasses: names of classes and attributes left out of the schema map.
     - ExportWritesNothing: Export-Excel writes no file, without an error.
     - ExportFails, SchemaFails, LookupFails, DomainFails: the command fails.
     - InheritingFolders: Get-DfsnAccess finds no permissions on the DFSN folder. AccessFails: it fails.
     - NewlineErrors: errors about targets end with a line break, as the real DFSN commands' do.
     - CanonicalNames: "given|returned" pairs; looking up the first distinguished name returns the second.
     - ReplicationGroups: the names of the DFSR groups; without it, every name is a group.
-    - LogStops: logging a message at one of these levels throws, after the message is recorded, as OZOLogger does when the operator's preferences are Stop.
+    - GpoLevels: what Get-GPPermission finds on every GPO, as "SID|permission" or "SID|permission|denied". GpoLevelsFail: it fails.
+    - LogStops: logging a message at one of these levels throws, after the message is recorded, as OZOLogger does when the operator's preferences are Stop. Granted stands for the messages about granted permissions.
 
     Each module calls a function while it loads, as the real ImportExcel does, which makes PowerShell ignore the code that a script run with -File gives to exit.
 
@@ -146,6 +147,17 @@ Function Get-GPO {
     # The two default policies, renamed
     If ($null -ne $Gpo) { $Gpo | Add-Member -MemberType NoteProperty -Name Id -Value $(Switch ($Name) { "Renamed Policy" { [Guid]"31b2f340-016d-11d2-945f-00c04fb984f9" } "Renamed DC Policy" { [Guid]"6ac1786c-016f-11d2-945f-00c04fb984f9" } Default { [Guid]::NewGuid() } }) -PassThru }
 }
+Function Get-GPPermission {
+    [CmdletBinding()]
+    Param ([String]$Name, [Switch]$All)
+    If ($All -eq $false) { throw "The fake Get-GPPermission only supports -All." }
+    Add-FakeRecord -Kind "Lookup" -Name "Get-GPPermission" -Data $PSBoundParameters
+    If ((Get-FakeState -Key "GpoLevelsFail") -contains "true") { Write-Error -Message "The permissions can't be read."; return }
+    ForEach ($Level in (Get-FakeState -Key "GpoLevels")) {
+        $Parts = $Level -split '\|'
+        [PSCustomObject]@{ Trustee = [PSCustomObject]@{ Sid = [System.Security.Principal.SecurityIdentifier]$Parts[0] }; Permission = $Parts[1]; Denied = ($Parts.Count -gt 2) }
+    }
+}
 Function Set-GPPermission {
     [CmdletBinding(SupportsShouldProcess = $true)]
     Param ([String]$Name, [String]$TargetName, [ValidateSet("User", "Group", "Computer")][String]$TargetType, [ValidateSet("None", "GpoRead", "GpoApply", "GpoEdit", "GpoEditDeleteModifySecurity", "GpoCustom")][String]$PermissionLevel)
@@ -197,7 +209,6 @@ Function Add-DSACLJoinDomain { [CmdletBinding()] Param ([Parameter(Mandatory)][S
 Function Add-DSACLLinkGPO { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [System.Security.AccessControl.AccessControlType]$AccessType, [Switch]$NoInheritance) Add-FakeChange -Name "Add-DSACLLinkGPO" -Data $PSBoundParameters -Target $TargetDN }
 Function Add-DSACLManageGroupMember { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [System.Security.AccessControl.AccessControlType]$AccessType, [Switch]$NoInheritance, [Switch]$DirectOnGroup) Add-FakeChange -Name "Add-DSACLManageGroupMember" -Data $PSBoundParameters -Target $TargetDN }
 Function Add-DSACLResetPassword { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [Parameter(Mandatory)][ValidateSet('User', 'Computer', 'ManagedServiceAccount', 'GroupManagedServiceAccount')][String]$ObjectTypeName, [System.Security.AccessControl.AccessControlType]$AccessType, [Switch]$NoInheritance) Add-FakeChange -Name "Add-DSACLResetPassword" -Data $PSBoundParameters -Target $TargetDN }
-Function Add-DSACLWriteAccountRestrictions { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [Parameter(Mandatory)][ValidateSet('User', 'Computer', 'ManagedServiceAccount', 'GroupManagedServiceAccount')][String]$ObjectTypeName, [Parameter(Mandatory)][System.Security.AccessControl.AccessControlType]$AccessType, [Switch]$NoInheritance) Add-FakeChange -Name "Add-DSACLWriteAccountRestrictions" -Data $PSBoundParameters -Target $TargetDN }
 Function Add-DSACLCustom { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [Parameter(Mandatory)][System.DirectoryServices.ActiveDirectoryRights[]]$ActiveDirectoryRights, [Parameter(Mandatory)][System.Security.AccessControl.AccessControlType]$AccessControlType, [Guid]$ObjectType, [System.DirectoryServices.ActiveDirectorySecurityInheritance]$InheritanceType, [Guid]$InheritedObjectType) Add-FakeChange -Name "Add-DSACLCustom" -Data $PSBoundParameters -Target $TargetDN }
 
 # ImportExcel
@@ -222,7 +233,7 @@ Function New-OZOADGuidMap {
     Param ()
     Add-FakeRecord -Kind "Lookup" -Name "New-OZOADGuidMap" -Data @{}
     If ((Get-FakeState -Key "SchemaFails") -contains "true") { throw "The schema can't be read." }
-    $Map = @{ organizationalUnit = [Guid]"bf967aa5-0de6-11d0-a285-00aa003049e2"; "msFVE-RecoveryInformation" = [Guid]"ea715d30-8f53-40d0-bd1e-6109186d782c" }
+    $Map = @{ organizationalUnit = [Guid]"bf967aa5-0de6-11d0-a285-00aa003049e2"; "msFVE-RecoveryInformation" = [Guid]"ea715d30-8f53-40d0-bd1e-6109186d782c"; computer = [Guid]"bf967a86-0de6-11d0-a285-00aa003049e2"; user = [Guid]"bf967aba-0de6-11d0-a285-00aa003049e2"; userAccountControl = [Guid]"bf967a68-0de6-11d0-a285-00aa003049e2" }
     ForEach ($Name in (Get-FakeState -Key "MissingClasses")) { $Map.Remove($Name) }
     return $Map
 }
@@ -245,7 +256,9 @@ Function New-OZOLogger {
     $AddRecord = ${function:Add-FakeRecord}
     $Logger | Add-Member -MemberType NoteProperty -Name AddRecord -Value $AddRecord
     $Logger | Add-Member -MemberType NoteProperty -Name Stops -Value @(Get-FakeState -Key "LogStops")
-    $Logger | Add-Member -MemberType ScriptMethod -Name Write -Value { Param ([String]$Message, [String]$Level) & $this.AddRecord -Kind "Log" -Name $Level -Data @{ Message = $Message }; If ($this.Stops -contains $Level) { throw $Message } }
+    $Logger | Add-Member -MemberType NoteProperty -Name Console -Value "on"
+    $Logger | Add-Member -MemberType ScriptMethod -Name SetConsoleOutput -Value { Param ([String]$Setting) $this.Console = $Setting }
+    $Logger | Add-Member -MemberType ScriptMethod -Name Write -Value { Param ([String]$Message, [String]$Level) & $this.AddRecord -Kind "Log" -Name $Level -Data @{ Message = $Message; Console = $this.Console }; If ($this.Stops -contains $Level -or ($this.Stops -contains "Granted" -and $Message -like "Granted *")) { throw $Message } }
     return $Logger
 }
 

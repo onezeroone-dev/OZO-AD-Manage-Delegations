@@ -2,6 +2,12 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-09 (third session)
+
+- Agents: consultant, Pshelly, Commela, PaulBlart, Contesta
+- Made the changes the human chose (D5) and redesigned the example; proven in the lab.
+- PaulBlart checked the permission table; its fixes are in. Contesta: green and sound, 277/277. Ready for `merge-release`.
+
 ## 2026-12-09 (second session)
 
 - Agents: consultant, Pshelly, PaulBlart, Commela, Lawra, Contesta, Linny

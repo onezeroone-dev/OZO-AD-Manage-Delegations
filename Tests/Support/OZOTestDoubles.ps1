@@ -29,8 +29,8 @@ $script:OZOFakeModules = [Ordered]@{
     ActiveDirectory = @("Get-ADDomain", "Get-ADObject", "Get-Acl", "New-Object")
     DFSN            = @("Get-DfsnAccess", "Get-DfsnRoot", "Get-DfsnFolder", "Set-DfsnRoot", "Grant-DfsnAccess")
     DFSR            = @("Get-DfsReplicationGroup", "Grant-DfsrDelegation")
-    DSACL           = @("Add-DSACLCreateChild", "Add-DSACLCustom", "Add-DSACLDeleteChild", "Add-DSACLFullControl", "Add-DSACLJoinDomain", "Add-DSACLLinkGPO", "Add-DSACLManageGroupMember", "Add-DSACLResetPassword", "Add-DSACLWriteAccountRestrictions")
-    GroupPolicy     = @("Get-GPO", "Set-GPPermission")
+    DSACL           = @("Add-DSACLCreateChild", "Add-DSACLCustom", "Add-DSACLDeleteChild", "Add-DSACLFullControl", "Add-DSACLJoinDomain", "Add-DSACLLinkGPO", "Add-DSACLManageGroupMember", "Add-DSACLResetPassword")
+    GroupPolicy     = @("Get-GPO", "Get-GPPermission", "Set-GPPermission")
     ImportExcel     = @("Export-Excel")
     OZO             = @("Get-OZO8601Date")
     OZOAD           = @("New-OZOADGuidMap", "New-OZOADExtendedRightsMap")
@@ -222,7 +222,7 @@ Function Invoke-OZOScriptUnderTest {
         Records  = $Records
         Changes  = @($Records | Where-Object { $_.Kind -eq "Change" })
         Lookups  = @($Records | Where-Object { $_.Kind -eq "Lookup" })
-        Log      = @($Records | Where-Object { $_.Kind -eq "Log" } | ForEach-Object { [PSCustomObject]@{ Level = $_.Name; Message = $_.Data.Message } })
+        Log      = @($Records | Where-Object { $_.Kind -eq "Log" } | ForEach-Object { [PSCustomObject]@{ Level = $_.Name; Message = $_.Data.Message; Console = $_.Data.Console } })
         Sheets   = @($Records | Where-Object { $_.Kind -eq "Sheet" })
         Results  = @(If ((Test-Path -LiteralPath $ResultsPath) -eq $true) { Import-Clixml -LiteralPath $ResultsPath })
         Folder   = $WorkFolder

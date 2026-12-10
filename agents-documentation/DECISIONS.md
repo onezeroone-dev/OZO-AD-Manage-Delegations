@@ -81,3 +81,22 @@ supersedes the old one, and note that in the old entry.
 - **Why:** Linny proved that the first `Grant-DfsnAccess` on a folder replaces
   the inherited view permissions (KNOWLEDGE.md, "DFS, live").
 - **Revisit if:** the human wants such a grant refused or made opt-in.
+
+## D5: The human's answers before 1.0.0 (2026-12-09, the human)
+
+- **Decision:** `EnableDisable*` grant only write on `userAccountControl`;
+  DSACL isn't pinned; each grant is logged as it happens; a row says when a
+  higher GPO level was kept; risky targets are warned about, not refused;
+  the GPO permission `None` stays rejected; the example is redesigned now;
+  Windows PowerShell 5.1 only; the README credit wording is right.
+- **Decided by the consultant, to be confirmed:** a custom GPO permission makes
+  `GpoRead` and `GpoEdit` rows fail, because `Set-GPPermission` then grants
+  nothing and reports no error. PaulBlart recommended it; D2 says a permission
+  that isn't granted is a failure. `GpoApply` and
+  `GpoEditDeleteModifySecurity` still work.
+- **The example (the consultant):** the IT department only, matching the
+  Directory Objects example. Each group edits only the GPO of what it already
+  controls, so there's no IT GPO Delegates group; staging is under
+  Workstations; nothing is delegated on service accounts or `OU=Privileged`.
+  `Tests/Support/` holds a copy of the other repo's example; a test fails if
+  the two differ, so change both together.

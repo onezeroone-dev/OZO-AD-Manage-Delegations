@@ -67,7 +67,7 @@
     .LINK
     https://learn.microsoft.com/powershell/module/dfsr/grant-dfsrdelegation
     .NOTES
-    Don't delegate on the root of the domain or on the Domain Controllers OU. Keep administrators' accounts, computers and groups, and the delegate groups themselves, out of delegated OUs. Don't delegate group permissions on the OU that ADDefaultObjectsOUs names in the configuration for ozo-ad-manage-directory-objects, which moves the domain's default groups there: Active Directory protects Domain Admins and similar groups, but not others, such as Group Policy Creator Owners and DnsAdmins.
+    Don't delegate on the root of the domain or on the Domain Controllers OU. Keep administrators' accounts, computers and groups, and the delegate groups themselves, out of delegated OUs. Use administrators' accounts only on computers that delegates don't control; anyone who can edit a GPO controls the computers it's linked to. Before you move a computer out of a staging OU, check its owner and its permissions, because the person who joined it usually owns it. Don't delegate group permissions on the OU that ADDefaultObjectsOUs names in the configuration for ozo-ad-manage-directory-objects, which moves the domain's default groups there: Active Directory protects Domain Admins and similar groups, but not others, such as Group Policy Creator Owners and DnsAdmins.
 
     What each OU permission allows its holder to do in the OU and, because every one is inherited, in all of its sub-OUs:
 
@@ -77,9 +77,9 @@
 
     DeleteChildComputers, DeleteChildContacts, DeleteChildGroups, DeleteChildUsers and DeleteOUs: delete those objects. DeleteOUs doesn't allow deleting the named OU itself.
 
-    DomainJoinComputer: create computers and join them to the domain, and also take over every computer that's already there: reset its password, change its service principal names and DNS host name to anything, and change all of its account restrictions. Use it only on a staging OU that holds nothing but new computers.
+    DomainJoinComputer: create computers and join them to the domain, and also take over every computer that's already there: reset its password, change its service principal names and DNS host name to anything, and change all of its account restrictions. Those are userAccountControl, the expiry date, and msDS-AllowedToActOnBehalfOfOtherIdentity (resource-based constrained delegation), which is likely to be enough to take the computer over. Use it only on a staging OU that holds nothing but new computers.
 
-    EnableDisableComputers and EnableDisableUsers: change all of those accounts' account restrictions, which are whether the account is enabled, the other settings in userAccountControl, the expiry date, and msDS-AllowedToActOnBehalfOfOtherIdentity (resource-based constrained delegation). The last is likely to be enough to take over computers, and service accounts that have service principal names.
+    EnableDisableComputers and EnableDisableUsers: enable and disable those accounts. Active Directory keeps that setting in userAccountControl, together with others, so the holder can also let an account have no password or one that never expires, store its password with reversible encryption, limit it to weak DES encryption, turn off Kerberos preauthentication (which lets an attacker guess the password offline), require a smart card or stop requiring one, or mark it as sensitive or unmark it. On their own, these permissions don't allow making an account trusted for delegation, or changing its password, expiry date, service principal names or msDS-AllowedToActOnBehalfOfOtherIdentity.
 
     FullControlComputers, FullControlContacts, FullControlGroups and FullControlUsers: do anything to those objects, including changing their permissions and owner. For users, that includes resetting anyone's password; for computers, taking them over and reading local administrator passwords that Windows LAPS stores unencrypted; for groups, adding anyone to them.
 
@@ -97,7 +97,7 @@
 
     To let someone move objects between OUs, grant the full control permission for that kind of object on the old OU, and the create permission on the new one. The delete and create permissions alone aren't enough, because a move also writes the object's name and cn (for an OU, name and ou).
 
-    What the other permissions allow: GpoRead and GpoApply allow a group to read a GPO or have it applied. GpoEdit and GpoEditDeleteModifySecurity allow it to run its own code, as SYSTEM or as the user who signs in, wherever the GPO is linked; on either of the two default domain policies, that's equivalent to Domain Admin. A DFSN root permission allows administering the namespace. A DFSN folder permission allows seeing the folder, and doesn't affect the permissions on its files. A DFSR permission allows administering the replication group; a wildcard in the group's name grants it on every group that matches.
+    What the other permissions allow: GpoRead and GpoApply allow a group to read a GPO or have it applied. GpoEdit and GpoEditDeleteModifySecurity allow it to run its own code, as SYSTEM or as the user who signs in, wherever the GPO is linked; on either of the two default domain policies, that's equivalent to Domain Admin. A group that already has a higher permission on the GPO keeps it, and the result's messages say so; GpoApply is separate from the editing permissions, so a group can have both. If the group has a custom permission on the GPO, GpoRead and GpoEdit fail, because Windows doesn't replace it; change it in Group Policy Management. A DFSN root permission allows administering the namespace. A DFSN folder permission allows seeing the folder, and doesn't affect the permissions on its files. A DFSR permission allows administering the replication group; a wildcard in the group's name grants it on every group that matches.
 
     DFS folders: the first permission on a DFS folder replaces the view permissions that the folder inherits. If access-based enumeration is on for the namespace, now or later, everyone who isn't listed stops seeing the folder, though they can still open it by its path. List every group that should see it; listing Authenticated Users keeps it visible to everyone. To undo a permission on a folder, use Remove-DfsnAccess; Revoke-DfsnAccess adds a permission that denies access. The path of a folder can't contain wildcards.
 
@@ -109,7 +109,7 @@
 
     Requires Windows PowerShell 5.1 (PowerShell 7 can't find the GroupPolicy module); the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0 and OZOLogger 1.2.1.
 
-    Messages are written through OZOLogger to the Windows Event Log: to Applications and Services Logs > One Zero One > Operational when the One Zero One event provider is installed, and otherwise to Applications and Services Logs > Microsoft > Windows > PowerShell > Operational as event 4100. In an interactive session they're also written to the console. Writing to the event log doesn't support -WhatIf, so messages are logged even with -WhatIf.
+    Messages are written through OZOLogger to the Windows Event Log: to Applications and Services Logs > One Zero One > Operational when the One Zero One event provider is installed, and otherwise to Applications and Services Logs > Microsoft > Windows > PowerShell > Operational as event 4100. In an interactive session they're also written to the console, with one exception: each permission is logged as soon as it's granted, in the event log only, which leaves a record even if something stops the run. Writing to the event log doesn't support -WhatIf, so messages are logged even with -WhatIf.
 
     Known limitation: if the session's $ErrorActionPreference or $WarningPreference is Stop, or the script is started with -File and -ErrorAction Stop or -WarningAction Stop, an error or a warning before the script starts checking permissions stops it there, before it grants anything. Once it has started checking, it always finishes.
 
@@ -195,6 +195,21 @@ Class OZOMain {
         } Catch {
             # Failure; the operator's preferences turned the console message into an exception, after it was written to the event log, so show it another way
             $Message | Out-Host
+        }
+    }
+    # METHODS: WriteQuiet method; logs a message to the event log but not the console, when nothing may stop the report, the results or the exit code
+    Hidden [Void] WriteQuiet([String]$Message,[String]$Level) {
+        # Try to log the message with console output off
+        Try {
+            $this.ozoLogger.SetConsoleOutput("off")
+            $this.ozoLogger.Write($Message,$Level)
+            # Success
+        } Catch {
+            # Failure; the message may not have reached the event log, so show it instead
+            $Message | Out-Host
+        } Finally {
+            # Turn console output on again for the other messages
+            $this.ozoLogger.SetConsoleOutput("on")
         }
     }
     # METHODS: SetDefaultConfiguration method
@@ -518,7 +533,11 @@ Class OZOMain {
                 }
                 # Grant this permission
                 $Permission.Run($this.ScriptCmdlet)
-                # Success
+                # Success; determine if the permission was granted
+                If ($Permission.Outcome -eq "Granted") {
+                    # Permission was granted; log it now, so that there is a record even if something stops the run
+                    $this.WriteQuiet([OZOMain]::GetGrantText($Permission),"Information")
+                }
             } Catch {
                 # Failure, such as a confirmation prompt that nobody can answer; add a message and carry on, because Run handles its own errors once it has begun to grant
                 $Permission.Messages.Add("Stopped before granting " + $Permission.Type + ". Error message is: " + ([String]$_).Trim())
@@ -572,6 +591,11 @@ Class OZOMain {
         }
         # Return
         return $Return
+    }
+    # METHODS: GetGrantText method; returns a granted permission as one line of text, without its warnings, which were logged before it was granted
+    Static [String] GetGrantText([OZOPermission]$Permission) {
+        # Return
+        return ((@("Granted " + $Permission.Type + ": " + $Permission.Description) + @($Permission.Messages | Where-Object { $_ -NotLike "WARNING: *" })) -Join ": ")
     }
     # METHODS: Report method
     Hidden [Boolean] Report() {
@@ -864,30 +888,30 @@ Class OUDelegation : OZOPermission {
     Hidden [String] $targetDN   = $null
     # PROPERTIES: Hidden Hashtables
     Hidden [Hashtable] $guidMap = @{}
-    # PROPERTIES: Static Hashtables; Catalogue holds the DSACL command that grants each permission, and its arguments other than TargetDN and DelegateDN; SchemaParameter names the argument that takes the schema GUID of SchemaClass
+    # PROPERTIES: Static Hashtables; Catalogue holds the DSACL command that grants each permission, and its arguments other than TargetDN and DelegateDN; Schema holds the arguments that take the schema GUID of a class or an attribute, and its name
     Static [Hashtable] $Catalogue = @{
-        CreateChildComputers   = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
-        CreateChildContacts    = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
-        CreateChildGroups      = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
-        CreateChildUsers       = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
-        CreateOUs              = @{ Command = "Add-DSACLCreateChild";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
-        DeleteChildComputers   = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
-        DeleteChildContacts    = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
-        DeleteChildGroups      = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
-        DeleteChildUsers       = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
-        DeleteOUs              = @{ Command = "Add-DSACLDeleteChild";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
-        DomainJoinComputer     = @{ Command = "Add-DSACLJoinDomain";               Arguments = @{ AllowCreate = $true } }
-        EnableDisableComputers = @{ Command = "Add-DSACLWriteAccountRestrictions"; Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
-        EnableDisableUsers     = @{ Command = "Add-DSACLWriteAccountRestrictions"; Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
-        FullControlComputers   = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
-        FullControlContacts    = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
-        FullControlGroups      = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
-        FullControlUsers       = @{ Command = "Add-DSACLFullControl";              Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
-        FullControlOUs         = @{ Command = "Add-DSACLFullControl";              Arguments = @{ AccessType = "Allow" }; SchemaParameter = "ObjectTypeGuid"; SchemaClass = "organizationalUnit" }
-        LinkGPO                = @{ Command = "Add-DSACLLinkGPO";                  Arguments = @{ AccessType = "Allow" } }
-        ModifyGroupMembership  = @{ Command = "Add-DSACLManageGroupMember";        Arguments = @{ AccessType = "Allow" } }
-        ReadBitLockerRecovery  = @{ Command = "Add-DSACLCustom";                   Arguments = @{ ActiveDirectoryRights = "ReadProperty, ExtendedRight"; AccessControlType = "Allow"; ObjectType = [Guid]::Empty; InheritanceType = "All" }; SchemaParameter = "InheritedObjectType"; SchemaClass = "msFVE-RecoveryInformation" }
-        ResetUserPasswords     = @{ Command = "Add-DSACLResetPassword";            Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        CreateChildComputers   = @{ Command = "Add-DSACLCreateChild";       Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        CreateChildContacts    = @{ Command = "Add-DSACLCreateChild";       Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        CreateChildGroups      = @{ Command = "Add-DSACLCreateChild";       Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        CreateChildUsers       = @{ Command = "Add-DSACLCreateChild";       Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        CreateOUs              = @{ Command = "Add-DSACLCreateChild";       Arguments = @{ AccessType = "Allow" }; Schema = @{ ObjectTypeGuid = "organizationalUnit" } }
+        DeleteChildComputers   = @{ Command = "Add-DSACLDeleteChild";       Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        DeleteChildContacts    = @{ Command = "Add-DSACLDeleteChild";       Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        DeleteChildGroups      = @{ Command = "Add-DSACLDeleteChild";       Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        DeleteChildUsers       = @{ Command = "Add-DSACLDeleteChild";       Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        DeleteOUs              = @{ Command = "Add-DSACLDeleteChild";       Arguments = @{ AccessType = "Allow" }; Schema = @{ ObjectTypeGuid = "organizationalUnit" } }
+        DomainJoinComputer     = @{ Command = "Add-DSACLJoinDomain";        Arguments = @{ AllowCreate = $true } }
+        EnableDisableComputers = @{ Command = "Add-DSACLCustom";            Arguments = @{ ActiveDirectoryRights = "WriteProperty"; AccessControlType = "Allow"; InheritanceType = "Descendents" }; Schema = @{ ObjectType = "userAccountControl"; InheritedObjectType = "computer" } }
+        EnableDisableUsers     = @{ Command = "Add-DSACLCustom";            Arguments = @{ ActiveDirectoryRights = "WriteProperty"; AccessControlType = "Allow"; InheritanceType = "Descendents" }; Schema = @{ ObjectType = "userAccountControl"; InheritedObjectType = "user" } }
+        FullControlComputers   = @{ Command = "Add-DSACLFullControl";       Arguments = @{ ObjectTypeName = "Computer"; AccessType = "Allow" } }
+        FullControlContacts    = @{ Command = "Add-DSACLFullControl";       Arguments = @{ ObjectTypeName = "Contact";  AccessType = "Allow" } }
+        FullControlGroups      = @{ Command = "Add-DSACLFullControl";       Arguments = @{ ObjectTypeName = "Group";    AccessType = "Allow" } }
+        FullControlUsers       = @{ Command = "Add-DSACLFullControl";       Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
+        FullControlOUs         = @{ Command = "Add-DSACLFullControl";       Arguments = @{ AccessType = "Allow" }; Schema = @{ ObjectTypeGuid = "organizationalUnit" } }
+        LinkGPO                = @{ Command = "Add-DSACLLinkGPO";           Arguments = @{ AccessType = "Allow" } }
+        ModifyGroupMembership  = @{ Command = "Add-DSACLManageGroupMember"; Arguments = @{ AccessType = "Allow" } }
+        ReadBitLockerRecovery  = @{ Command = "Add-DSACLCustom";            Arguments = @{ ActiveDirectoryRights = "ReadProperty, ExtendedRight"; AccessControlType = "Allow"; ObjectType = [Guid]::Empty; InheritanceType = "All" }; Schema = @{ InheritedObjectType = "msFVE-RecoveryInformation" } }
+        ResetUserPasswords     = @{ Command = "Add-DSACLResetPassword";     Arguments = @{ ObjectTypeName = "User";     AccessType = "Allow" } }
     }
     # PROPERTIES: Static Hashtables; Aliases holds other names that are accepted for a permission
     Static [Hashtable] $Aliases = @{
@@ -1005,11 +1029,17 @@ Class OUDelegation : OZOPermission {
             # Permission is not in the catalogue
             $this.Messages.Add("Permission does not exist")
             $Return = $false
-        # ElseIf determine if the permission needs a schema class that is missing; without its GUID, the permission would apply to every class
-        } ElseIf ($Definition.ContainsKey("SchemaClass") -And $null -eq $this.guidMap[$Definition["SchemaClass"]]) {
-            # Schema class is missing
-            $this.Messages.Add("The AD schema has no class named " + $Definition["SchemaClass"])
-            $Return = $false
+        # ElseIf determine if the permission needs the GUIDs of schema classes or attributes
+        } ElseIf ($Definition.ContainsKey("Schema")) {
+            # Permission needs GUIDs; iterate over the names
+            ForEach ($schemaName in $Definition["Schema"].Values) {
+                # Determine if the name is missing; without its GUID, the permission would apply to every class or property
+                If ($null -eq $this.guidMap[$schemaName]) {
+                    # Name is missing
+                    $this.Messages.Add("The AD schema has no class or attribute named " + $schemaName)
+                    $Return = $false
+                }
+            }
         }
         # Return
         return $Return
@@ -1023,10 +1053,13 @@ Class OUDelegation : OZOPermission {
         # Add the OU and the identity
         $Parameters["TargetDN"]   = [OUDelegation]::GetLdapPathDN($this.targetDN)
         $Parameters["DelegateDN"] = [OUDelegation]::GetLdapPathDN($this.identityDN)
-        # Determine if the permission needs the GUID of a schema class
-        If ($Definition.ContainsKey("SchemaClass")) {
-            # Permission needs a GUID; add it
-            $Parameters[$Definition["SchemaParameter"]] = [Guid]$this.guidMap[$Definition["SchemaClass"]]
+        # Determine if the permission needs the GUIDs of schema classes or attributes
+        If ($Definition.ContainsKey("Schema")) {
+            # Permission needs GUIDs; iterate over the arguments that take them
+            ForEach ($Name in $Definition["Schema"].Keys) {
+                # Add this GUID
+                $Parameters[$Name] = [Guid]$this.guidMap[$Definition["Schema"][$Name]]
+            }
         }
         # Grant the permission
         & $Command @Parameters -ErrorAction Stop | Out-Null
@@ -1040,6 +1073,11 @@ Class GPOPermission : OZOPermission {
     Static [String[]] $ReadLevels = @("GpoRead","GpoApply")
     # PROPERTIES: Static String Arrays; the GUIDs of the Default Domain Policy and the Default Domain Controllers Policy, which are the same in every domain
     Static [String[]] $DefaultPolicies = @("31b2f340-016d-11d2-945f-00c04fb984f9","6ac1786c-016f-11d2-945f-00c04fb984f9")
+    # PROPERTIES: Static Hashtables; HigherLevels holds the levels that Set-GPPermission keeps instead of granting a lower one, highest first; GpoApply is separate from editing, so a group can have both
+    Static [Hashtable] $HigherLevels = @{
+        GpoRead = @("GpoEditDeleteModifySecurity","GpoEdit","GpoApply")
+        GpoEdit = @("GpoEditDeleteModifySecurity")
+    }
     # PROPERTIES: Hidden Strings
     Hidden [String] $gpoId = $null
     # METHODS: Constructor method
@@ -1060,6 +1098,40 @@ Class GPOPermission : OZOPermission {
         }
         # Return an empty string; there is no warning
         return ""
+    }
+    # METHODS: ValidateExisting method; returns false if a permission that the group already has would stop this one from being granted
+    Hidden [Boolean] ValidateExisting() {
+        # Determine if Set-GPPermission always grants this permission
+        If ([GPOPermission]::HigherLevels.ContainsKey($this.Permission) -eq $false) {
+            # Set-GPPermission always grants this permission; return
+            return $true
+        }
+        # Try to get the levels that the group already has, leaving out the ones that deny access
+        [String[]] $Levels = @()
+        Try {
+            $Levels = @(Get-GPPermission -Name $this.Target -All -ErrorAction Stop | Where-Object { [String]$_.Trustee.Sid -eq $this.Sid -And $_.Denied -eq $false } | ForEach-Object { [String]$_.Permission })
+            # Success
+        } Catch {
+            # Failure; add a message and carry on, because the permission can be granted without knowing this
+            $this.Messages.Add("Could not read the GPO's permissions. Error message is: " + ([String]$_).Trim())
+        }
+        # Iterate over the higher levels
+        ForEach ($Level in [GPOPermission]::HigherLevels[$this.Permission]) {
+            # Determine if the group has this level
+            If ($Levels -Contains $Level) {
+                # Group has this level; add a message and return, because the group has at least what the configuration asks for
+                $this.Messages.Add("The group already has the higher permission " + $Level + " on this GPO, which is kept")
+                return $true
+            }
+        }
+        # Determine if the group has a custom permission; Set-GPPermission then grants nothing, and reports no error
+        If ($Levels -Contains "GpoCustom") {
+            # Group has a custom permission
+            $this.Messages.Add("The group already has a custom permission on this GPO, so " + $this.Permission + " can't be granted; change the group's permissions in Group Policy Management")
+            return $false
+        }
+        # Return
+        return $true
     }
     # METHODS: GetIdentityWarning method
     Hidden [String] GetIdentityWarning() {
@@ -1109,6 +1181,11 @@ Class GPOPermission : OZOPermission {
             # Permission is not in the catalogue
             $this.Messages.Add("Permission is not handled")
             $Return = $false
+        }
+        # Determine if everything is valid so far
+        If ($Return) {
+            # Everything is valid so far; check the permissions that the group already has
+            $Return = $this.ValidateExisting()
         }
         # Return
         return $Return

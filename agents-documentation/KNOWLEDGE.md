@@ -58,11 +58,9 @@ ACEs on every OU except `Sales, EMEA`, which `Get-Acl "AD:..."` can't open.
 
 ## For PaulBlart
 
-- **Verified in the lab's schema:** the Account Restrictions property set,
-  which `EnableDisableComputers` and `DomainJoinComputer` grant write on,
-  includes `msDS-AllowedToActOnBehalfOfOtherIdentity` (resource-based
-  constrained delegation). Whoever holds it can likely take over those
-  computers, so the README's "enable and disable" understates it.
+- The Account Restrictions property set, which `DomainJoinComputer` grants,
+  includes `msDS-AllowedToActOnBehalfOfOtherIdentity`. **Verified** in the
+  lab's schema. `EnableDisable*` no longer grant the set (D5).
 - GPO and DFS identities not found in AD are accepted if they translate to a
   SID (so `Authenticated Users` keeps working).
 - `ReadBitLockerRecovery` uses an empty ObjectType: all extended rights, on
@@ -118,3 +116,30 @@ P1, P3-P13, P15 (results, secrets, paths); N7 (report file check).
 Survived, low: P2 (several messages in one logged result), P14 ("please see"
 log line), P16 (console table). Equivalent: R2-clone, V10, V12, E3, B1. P3
 dies only on 5.1. An unexpected error exits 1 with the real ImportExcel.
+
+## Lab run 3 (2026-12-09, Verified on the lab DC, 5.1)
+
+- **`EnableDisable*`:** holders can enable and disable, and set PASSWD_NOTREQD,
+  reversible encryption, DONT_EXPIRE_PASSWORD, SMARTCARD_REQUIRED,
+  NOT_DELEGATED, USE_DES_KEY_ONLY and DONT_REQ_PREAUTH. Denied:
+  TRUSTED_FOR_DELEGATION, TRUSTED_TO_AUTH, the RBCD attribute, accountExpires,
+  SPNs, password reset and the other object class.
+- **Log:** 10 grants, 10 events (ID 1000); none with `-WhatIf`.
+- **GPO levels:** the kept-level message works with `-WhatIf` too. GpoApply is
+  separate from editing. With GpoCustom, `Set-GPPermission` silently does
+  nothing for GpoRead and GpoEdit (now Failed, exit 1), adds GpoApply beside
+  it, and replaces it for GpoEditDeleteModifySecurity. Once the group also has
+  GpoApply, GpoRead counts as kept (true: GpoApply includes reading), so a
+  rerun's GpoRead row can change from Failed to Granted.
+- **Examples in order:** Directory Objects 39/39, this one 10/13 (only the DFS
+  rows, whose targets don't exist); a rerun duplicates nothing.
+
+## Contesta's rerun (2026-12-09, third session): green and sound, 277/277
+
+Killed: N1-N6, N8-N10 (`EnableDisable*` rights, inheritance, GUIDs); G1-G9,
+G11-G14 (grant log: missing, under `-WhatIf`, console, failure, level); P1-P6,
+P8-P17, P19, P20 (GPO levels, SID and denied filters, custom, messages);
+J1-J6, S1 (example edits); L1-L8 (leak test weakened). Survived at first, then
+given tests: N7 (missing schema name under `-WhatIf`), P18 (wrong GPO read),
+P21 (custom beside GpoApply). Survived, low: G10 (warnings left out of the
+grant's log text), L9 (GPO-only groups as holders), L10 (default Users OU).
