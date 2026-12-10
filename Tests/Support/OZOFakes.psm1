@@ -7,12 +7,14 @@
     Each fake that stands for a change appends a record to the file named by the OZO_TEST_LOG environment variable, as one line of JSON, and changes nothing. The file named by OZO_TEST_STATE is a JSON object that describes the fake domain. Everything exists unless the state says otherwise:
 
     - MissingIdentities, MissingTargets: looking up the name writes an error, or finds nothing (identities).
+    - AmbiguousIdentities: looking up the name finds two objects.
     - EmptyTargets: looking up the target finds nothing, without an error.
     - WellKnown: names that aren't in AD but translate to a SID.
     - FailTargets: changing the target fails.
     - HiddenTargets: looking up the OU finds it without its security descriptor.
     - UnwritableFolders: Test-OZOPath returns False; * stands for every folder.
     - MissingClasses: names left out of the schema map.
+    - ExportWritesNothing: Export-Excel writes no file, without an error.
     - ExportFails, SchemaFails, LookupFails, DomainFails: the command fails.
     - InheritingFolders: Get-DfsnAccess finds no permissions on the DFSN folder. AccessFails: it fails.
     - NewlineErrors: errors about targets end with a line break, as the real DFSN commands' do.
@@ -104,6 +106,7 @@ Function Get-ADObject {
     # Like the real one, returns only the requested properties; some groups have well-known SIDs
     If ($Properties -contains "objectSid") { $Object | Add-Member -MemberType NoteProperty -Name objectSid -Value $(Switch ($Name) { "Domain Users" { "S-1-5-21-1-2-3-513" } "Renamed Users" { "S-1-5-21-1-2-3-513" } "Domain Guests" { "S-1-5-21-1-2-3-514" } "Domain Computers" { "S-1-5-21-1-2-3-515" } "Users" { "S-1-5-32-545" } "Administrators" { "S-1-5-32-544" } Default { "S-1-5-21-1-2-3-1105" } }) }
     If ($Properties -contains "sAMAccountName") { $Object | Add-Member -MemberType NoteProperty -Name sAMAccountName -Value $Name }
+    If ((Get-FakeState -Key "AmbiguousIdentities") -contains $Name) { $Object }
     return $Object
 }
 Function Get-ADDomain {
@@ -125,7 +128,7 @@ Function New-Object {
     [CmdletBinding()]
     Param ([Parameter(Position = 0)][String]$TypeName, [Parameter(Position = 1)][Object[]]$ArgumentList)
     If ($TypeName -ne "System.Security.Principal.NTAccount") { return (Microsoft.PowerShell.Utility\New-Object @PSBoundParameters) }
-    $Account = [PSCustomObject]@{ Known = ((Get-FakeState -Key "WellKnown") -contains $ArgumentList[0]); Sid = $(Switch ($ArgumentList[0]) { "Everyone" { "S-1-1-0" } "Jeder" { "S-1-1-0" } "Authenticated Users" { "S-1-5-11" } Default { "S-1-5-21-1-2-3-1106" } }) }
+    $Account = [PSCustomObject]@{ Known = ((Get-FakeState -Key "WellKnown") -contains $ArgumentList[0]); Sid = $(Switch ($ArgumentList[0]) { "Everyone" { "S-1-1-0" } "Jeder" { "S-1-1-0" } "Authenticated Users" { "S-1-5-11" } { $_ -like "Sid S-1-*" } { $_.Substring(4) } Default { "S-1-5-21-1-2-3-1106" } }) }
     $Account | Add-Member -MemberType ScriptMethod -Name Translate -Value { If ($this.Known -eq $false) { throw "Some or all identity references could not be translated." }; return $this.SidObject }
     # The SID translates back to a name: a local account's starts with this computer's name
     $SidObject = [PSCustomObject]@{ Sid = $Account.Sid; Name = $(Switch ($ArgumentList[0]) { "Local One" { $env:COMPUTERNAME.ToLowerInvariant() + "\Local One" } "Near One" { $env:COMPUTERNAME + "2\Near One" } "Odd One" { "" } Default { "CONTOSO\" + $ArgumentList[0] } }) }
@@ -205,6 +208,9 @@ Function Export-Excel {
     Process { If ($null -ne $InputObject) { $Rows.Add($InputObject) } }
     End {
         If ((Get-FakeState -Key "ExportFails") -contains "true") { Write-Error -Message "The file is locked."; return }
+        # Write a file, only in the tests' own folder
+        If ([System.IO.Path]::GetFullPath($Path).StartsWith($env:OZO_TEST_ROOT + "\", [StringComparison]::OrdinalIgnoreCase) -eq $false) { throw ("The fake Export-Excel refused a path outside the tests' folder: " + $Path) }
+        If ((Get-FakeState -Key "ExportWritesNothing") -notcontains "true") { [System.IO.File]::WriteAllText($Path, "fake") }
         Add-FakeRecord -Kind "Sheet" -Name $WorksheetName -Data @{ Path = $Path; NoHyperLinkConversion = ($NoHyperLinkConversion -join ","); Rows = (@($Rows | ForEach-Object { $_ | ConvertTo-Json -Compress }) -join "`n") }
     }
 }
@@ -227,8 +233,10 @@ Function Test-OZOPath {
     Param ([String]$Path, [Switch]$Writable)
     $null = $Writable
     If ($WhatIfPreference -eq $true) { return $false }
+    # Like the real one, takes the path as a wildcard
+    If ((Test-Path -Path $Path) -eq $false) { return $false }
     $Unwritable = @(Get-FakeState -Key "UnwritableFolders")
-    return ($Unwritable -notcontains $Path -and $Unwritable -notcontains "*")
+    return ($Unwritable -notcontains [System.Management.Automation.WildcardPattern]::Unescape($Path) -and $Unwritable -notcontains "*")
 }
 Function New-OZOLogger {
     [CmdletBinding()]

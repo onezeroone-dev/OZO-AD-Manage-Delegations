@@ -48,14 +48,13 @@ ACEs on every OU except `Sales, EMEA`, which `Get-Acl "AD:..."` can't open.
 | OZO Lab configuration, `-WhatIf` | 0 | 88 WhatIf | 445, no report | 140 |
 | The same, for real | 0 | 88 Granted | 478 | 187 |
 | The same again | 0 | 88 Granted | 478 (no duplicates) | 187 |
-| Edge cases | **0 (bug)** | 5 Granted, 4 Failed | 480 | 188 |
+| Edge cases | **0 (bug, fixed since)** | 5 Granted, 4 Failed | 480 | 188 |
 
 - `ReadBitLockerRecovery` now writes ReadProperty + ExtendedRight, inherited
   type `ea715d30-...` = this schema's msFVE-RecoveryInformation.
 - Rejected with clear messages: unknown permission, identity, GPO, DFS root.
   `CONTOSOGroup` and `Authenticated Users` work for GPOs.
-- **Inferred:** an OU whose name contains a comma fails the script's own
-  `Get-Acl "AD:..."` check too (as in 0.0.2). Not tested.
+- An OU whose name contains a comma failed here; fixed, see "Lab run 2".
 
 ## For PaulBlart
 
@@ -98,7 +97,7 @@ matching groups. `Set-DfsnRoot -GrantAdminAccounts` adds to the list.
 - **Moving an object** needs delete on the old OU, create on the new one, and
   write on both `name` and the RDN attribute (`cn` or `ou`).
 
-## Mutants (Pshelly, 2026-12-09; not yet Contesta's)
+## Mutants (Pshelly, 2026-12-09)
 
 Killed unless marked "equivalent", which survive because they change nothing.
 
@@ -108,3 +107,14 @@ Killed unless marked "equivalent", which survive because they change nothing.
 - **Secrets:** S1, S2, S4; S3 equivalent. **Audit:** A1-A8. **Report:** F1-F4.
 - **Warnings:** W1, W3-W21; W2 equivalent. **Check = grant:** C1-C5.
 - **DFSR:** D1-D3, D5; D4 equivalent.
+
+## Contesta's audit (2026-12-09): green and sound, 242/242
+
+Killed: R-ALL22 (rights of all 22 permissions), R2-Bit-inherit,
+R2-noinherit; V1-V9, V11 (checks ignored; V2 ambiguous identity); W1-W10
+(`-WhatIf`, declined prompts, arguments dropped); E1, E2, E4-E8, E9, E10
+(check = grant); B-Everyone, B2-B7, B-OTHER6 (warnings); X1-X8 (exit codes);
+P1, P3-P13, P15 (results, secrets, paths); N7 (report file check).
+Survived, low: P2 (several messages in one logged result), P14 ("please see"
+log line), P16 (console table). Equivalent: R2-clone, V10, V12, E3, B1. P3
+dies only on 5.1. An unexpected error exits 1 with the real ImportExcel.

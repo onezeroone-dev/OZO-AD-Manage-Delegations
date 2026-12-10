@@ -609,6 +609,11 @@ Class OZOMain {
                     # Export the permissions of this type
                     $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={[OZOMain]::GetCellText($_.Description)}},Success,@{Name="Messages";Expression={[OZOMain]::GetCellText($_.Messages -Join "; ")}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -NoHyperLinkConversion "*" -ErrorAction Stop
                 }
+                # Determine if the report does not exist
+                If ((Test-Path -LiteralPath $this.excelPath -PathType Leaf) -eq $false) {
+                    # Report does not exist; throw, so it is handled as a failure
+                    throw "The file does not exist."
+                }
                 # Success; log the report path
                 $this.WriteLate(("For additional information, please see " + $this.excelPath + "."),"Information")
             }

@@ -108,6 +108,17 @@ Describe "OU delegations" {
         $Run.Changes.Count | Should -Be 0
         $Run.ExitCode | Should -Be 1
     }
+    It "rejects an identity that two objects in AD share" {
+        $Run = Invoke-OZOScriptUnderTest -State @{ AmbiguousIdentities = @("Twins") } -Configuration @{
+            ADOUDelegations  = (New-OZOTestDelegation -Identities "Twins").ADOUDelegations
+            ADGPOPermissions = @(@{ GPONames = @("Test GPO"); GroupNames = @("Twins"); Permissions = @("GpoEdit") })
+        }
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 0
+        $Rows = @(Get-OZOTestRows -Run $Run)
+        $Rows.Count | Should -Be 2
+        ForEach ($Row in $Rows) { $Row.Messages | Should -Match "does not exist in AD" }
+    }
     It "rejects an OU that isn't a distinguished name, because DSACL can't use it" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -OUs "8c8d4d3f-3a5c-4b0e-9d0f-6f1c2f0d9a11")
         (Get-OZOTestRows -Run $Run).Messages | Should -Match "not a distinguished name"
@@ -223,7 +234,21 @@ Describe "-WhatIf and -Confirm" {
         @($Run.Lookups | Where-Object { $_.Name -eq "Get-ADObject" }).Count | Should -Be 5
         @([Regex]::Matches($Run.StdOut, "What if: Grant ")).Count | Should -Be 5
         $Run.StdOut | Should -Match "Export Excel report"
+        # Each line names the identity, the permission and the target; the console may wrap it
+        $Text = $Run.StdOut -replace '\s+', ' '
+        ForEach ($Line in @("OU delegation: FullControlUsers for Delegates on OU=A,DC=contoso,DC=com", "GPO permission: GpoEdit for Delegates on Test GPO", "DFSN root permission: Permission for Delegates on \\contoso.com\Root", "DFSN folder permission: Permission for Delegates on \\contoso.com\Root\Folder", "DFSR permission: Permission for Delegates to RG1")) {
+            $Text | Should -Match ([Regex]::Escape("What if: Grant " + $Line) + "( |$)")
+        }
         $Run.Log.Message | Should -Not -Contain "Provided output directory is not writable."
+    }
+    It "fails every type with -WhatIf, and exits 1, when <Case>" -ForEach @(
+        @{ Case = "the identity is missing"; State = @{ MissingIdentities = @("Delegates") }; Message = "does not exist in AD" }
+        @{ Case = "looking the identity up fails"; State = @{ LookupFails = "true" }; Message = "Unable to contact the server" }
+    ) {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State $State -ArgumentList "-WhatIf" -PassThru
+        $Run.ExitCode | Should -Be 1
+        $Run.Results.Outcome | Should -Be @("Failed", "Failed", "Failed", "Failed", "Failed")
+        ForEach ($Result in $Run.Results) { ($Result.Messages -join "; ") | Should -Match $Message }
     }
     It "still reports a permission that would fail with -WhatIf, and exits 1" {
         $Configuration = $script:EveryType.Clone()
@@ -301,6 +326,23 @@ Describe "Configuration" {
         $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", "C:\NoSuchFolder\none.json"
         $Run.ExitCode | Should -Be 1
         @($Run.Log | Where-Object { $_.Level -eq "Error" -and $_.Message -match "Could not read configuration file" }).Count | Should -Be 1
+    }
+    It "rejects a list that holds something other than an object" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration '[{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["LinkGPO"]}]},"text"]'
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 0
+        @($Run.Log | Where-Object { $_.Level -eq "Error" -and $_.Message -match "is not an object" }).Count | Should -Be 1
+    }
+    It "reads a file whose path has brackets, in UTF-8 or not" {
+        $Folder = Join-Path -Path $TestDrive -ChildPath "Lab [1]"
+        $null = [System.IO.Directory]::CreateDirectory($Folder)
+        $Path = Join-Path -Path $Folder -ChildPath "c [2].json"
+        ForEach ($Text in @("x", [String][Char]0xE9)) {
+            [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::GetEncoding(28591).GetBytes('{"Description":"@","ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["LinkGPO"]}]}'.Replace("@", $Text)))
+            $Run = Invoke-OZOScriptUnderTest -ArgumentList "-Configuration", $Path
+            $Run.ExitCode | Should -Be 0
+            $Run.Changes.Count | Should -Be 1
+        }
     }
     It "treats every top-level key as optional" -ForEach @("ADOUDelegations", "ADGPOPermissions", "ADDFSNRootPermissions", "ADDFSNFolderPermissions", "ADDFSRPermissions") {
         $Run = Invoke-OZOScriptUnderTest -Configuration @{ $_ = $script:EveryType[$_]; ADUsers = @("ignored") }
@@ -446,8 +488,8 @@ Describe "Exit code under -File" {
         $Run.StdOut | Should -Not -Match "Not caught"
         $Run.StdOut | Should -Match "Caller continues after 1"
     }
-    It "doesn't end the process of another script that runs this one" {
-        $Wrapper = Join-Path -Path $TestDrive -ChildPath "caller.ps1"
+    It "doesn't end the process of another script that runs this one (<_>)" -ForEach @("caller.ps1", "x-ozo-ad-manage-delegations.ps1") {
+        $Wrapper = Join-Path -Path $TestDrive -ChildPath $_
         $State = Join-Path -Path $TestDrive -ChildPath "caller-state.json"
         Set-Content -LiteralPath $State -Value "{}" -Encoding Ascii
         Set-Content -LiteralPath $Wrapper -Encoding Ascii -Value ("& '" + $script:OZOScriptPath + "' -Configuration 'C:\NoSuchFolder\none.json'; Write-Output ('Caller continues after ' + `$LASTEXITCODE)")
@@ -485,6 +527,17 @@ Describe "Default configuration" {
         $Run.ExitCode | Should -Be 1
         $Run.Log.Message -match "Could not read configuration file .*ozo-ad-manage-delegations\.json" | Should -Not -BeNullOrEmpty
     }
+    It "isn't the old default when that is a folder" {
+        $Folder = Join-Path -Path $TestDrive -ChildPath "OldFolder"
+        $null = New-Item -ItemType Directory -Path (Join-Path -Path $Folder -ChildPath "ad-create-delegations.json") -Force
+        Copy-Item -LiteralPath $script:OZOScriptPath -Destination (Join-Path -Path $Folder -ChildPath "ozo-ad-manage-delegations.ps1")
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "s.json") -Value "{}" -Encoding Ascii
+        $Run = Start-OZOTestProcess -Path (Join-Path -Path $Folder -ChildPath "ozo-ad-manage-delegations.ps1") -LogPath (Join-Path -Path $Folder -ChildPath "l.log") -StatePath (Join-Path -Path $Folder -ChildPath "s.json") -WorkingDirectory $Folder
+        $Run.ExitCode | Should -Be 1
+        $Text = Get-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "l.log") -Raw
+        $Text | Should -Match "Could not read configuration file .*ozo-ad-manage-delegations\.json"
+        $Text | Should -Not -Match "old default"
+    }
     It "isn't used when -Configuration names a file that doesn't exist" {
         $Run = Invoke-OZOScriptUnderTest -ScriptFolderFiles @{ "ozo-ad-manage-delegations.json" = $script:NewJson; "ad-create-delegations.json" = $script:OldJson } -ArgumentList "-Configuration", "C:\NoSuchFolder\none.json"
         $Run.ExitCode | Should -Be 1
@@ -512,6 +565,24 @@ Describe "Report" {
         $null = New-Item -ItemType Directory -Path $OutDir -Force
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation) -ArgumentList "-OutDir", $OutDir
         $Run.Sheets[0].Data.Path | Should -Be (Join-Path -Path $OutDir -ChildPath "20261209120000-ozo-ad-manage-delegations.xlsx")
+    }
+    It "is written to an OutDir whose name has brackets" {
+        $OutDir = Join-Path -Path $TestDrive -ChildPath "Out [1]"
+        $null = [System.IO.Directory]::CreateDirectory($OutDir)
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation) -ArgumentList "-OutDir", $OutDir
+        $Run.ExitCode | Should -Be 0
+        $Run.Sheets[0].Data.Path | Should -Be (Join-Path -Path $OutDir -ChildPath "20261209120000-ozo-ad-manage-delegations.xlsx")
+    }
+    It "falls back to the current location when OutDir isn't in the file system, even if a folder there has its full name" {
+        $Folder = Join-Path -Path $TestDrive -ChildPath "Registry"
+        $null = New-Item -ItemType Directory -Path (Join-Path -Path $Folder -ChildPath "HKEY_CURRENT_USER\Software") -Force
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "c.json") -Value (New-OZOTestDelegation | ConvertTo-Json -Depth 5) -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "s.json") -Value "{}" -Encoding Ascii
+        $Run = Start-OZOTestProcess -Path $script:OZOScriptPath -ArgumentList "-Configuration", (Join-Path -Path $Folder -ChildPath "c.json"), "-OutDir", "HKCU:\Software" -LogPath (Join-Path -Path $Folder -ChildPath "l.log") -StatePath (Join-Path -Path $Folder -ChildPath "s.json") -WorkingDirectory $Folder
+        $Run.ExitCode | Should -Be 0
+        $Records = @(Get-Content -LiteralPath (Join-Path -Path $Folder -ChildPath "l.log") | ForEach-Object { $_ | ConvertFrom-Json })
+        @($Records | Where-Object { $_.Kind -eq "Log" -and $_.Data.Message -eq "Provided output directory is not writable." }).Count | Should -Be 1
+        @($Records | Where-Object { $_.Kind -eq "Sheet" })[0].Data.Path | Should -Be (Join-Path -Path $Folder -ChildPath "20261209120000-ozo-ad-manage-delegations.xlsx")
     }
     It "falls back to the current location, with a warning, when OutDir <Case>" -ForEach @(@{ Case = "isn't writable"; Exists = $true }, @{ Case = "doesn't exist"; Exists = $false }) {
         $OutDir = Join-Path -Path $TestDrive -ChildPath ([Guid]::NewGuid().ToString("N"))
@@ -545,6 +616,14 @@ Describe "Report" {
         (Get-OZOTestRows -Run $Run).Success | Should -Be @($false, $true)
         $Run.ExitCode | Should -Be 1
         $Run.Log.Message | Should -Contain "1 of 2 permissions failed."
+    }
+    It "makes the script exit 1, with every result logged, when no file is written although there is no error" {
+        $Run = Invoke-OZOScriptUnderTest -Configuration $script:EveryType -State @{ ExportWritesNothing = "true" }
+        $Run.ExitCode | Should -Be 1
+        $Run.Changes.Count | Should -Be 5
+        @($Run.Log.Message -like "Result: *").Count | Should -Be 5
+        @($Run.Log | Where-Object { $_.Level -eq "Error" -and $_.Message -match "Failed to write .*The file does not exist" }).Count | Should -Be 1
+        @($Run.Log.Message -like "For additional information*").Count | Should -Be 0
     }
     It "makes the script exit 1, with an error, when it can't be written" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation) -State @{ ExportFails = "true" }
@@ -745,6 +824,9 @@ Describe "Warnings" {
         # Letting everyone see a folder is normal
         Test-OZOWarning -Configuration @{ ADDFSNFolderPermissions = @(@{ DFSNFolders = @("\\contoso.com\Root\F"); Identities = @($Name) }) } -WellKnown $WellKnown -Expected ""
         Test-OZOWarning -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("RG1"); Identities = @($Name) }) } -WellKnown $WellKnown -Expected "very broad"
+    }
+    It "warns about <_>" -ForEach @("S-1-1-0", "S-1-5-2", "S-1-5-4", "S-1-5-7", "S-1-5-11", "S-1-5-15", "S-1-5-32-545", "S-1-5-32-546", "S-1-5-32-554") {
+        Test-OZOWarning -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("RG1"); Identities = @("Sid " + $_) }) } -WellKnown ("Sid " + $_) -Expected "very broad"
     }
     It "warns about <Permission> on a GPO for <Name>: <Warns>" -ForEach @(
         @{ Name = "Authenticated Users"; Permission = "GpoRead"; Warns = $false }

@@ -78,6 +78,7 @@ Function Start-OZOTestProcess {
     $StartInfo.EnvironmentVariables["PSModulePath"] = ($ModulePath -join ";")
     $StartInfo.EnvironmentVariables["OZO_TEST_LOG"] = $LogPath
     $StartInfo.EnvironmentVariables["OZO_TEST_STATE"] = $StatePath
+    $StartInfo.EnvironmentVariables["OZO_TEST_ROOT"] = [String]$TestDrive
     # Run the process; read its output asynchronously, so a full pipe can't block it
     $Process = [System.Diagnostics.Process]::Start($StartInfo)
     $OutTask = $Process.StandardOutput.ReadToEndAsync()

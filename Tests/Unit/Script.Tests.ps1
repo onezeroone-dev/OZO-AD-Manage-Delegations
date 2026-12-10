@@ -86,6 +86,17 @@ Describe "Script file" {
     }
 }
 
+Describe "Prompts" {
+    It "passes -Confirm:`$false to every change, and -Force to Grant-DfsrDelegation, so nothing but the script prompts" {
+        ForEach ($Name in @("Set-GPPermission", "Set-DfsnRoot", "Grant-DfsnAccess", "Grant-DfsrDelegation")) {
+            $Calls = @($script:Commands | Where-Object { $_.GetCommandName() -eq $Name })
+            $Calls.Count | Should -Be 1 -Because $Name
+            $Calls[0].Extent.Text | Should -Match '-Confirm:\$false' -Because $Name
+            If ($Name -eq "Grant-DfsrDelegation") { $Calls[0].Extent.Text | Should -Match '-Force(\s|$)' }
+        }
+    }
+}
+
 Describe "PSScriptInfo, parameters and help" {
     BeforeAll {
         $script:Help = Get-Help -Name $script:OZOScriptPath -Full

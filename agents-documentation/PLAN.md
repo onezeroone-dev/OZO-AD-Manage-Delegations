@@ -9,9 +9,9 @@ The script is understood, reviewed (including a security review, since it grants
 Legend: `[x]` done · `[~]` in progress · `[ ]` pending · `[-]` dropped
 
 - [x] **M1: Understand the project**: behaviour, dependencies and configuration schema recorded in KNOWLEDGE.md. First read done 2026-12-04. Plan: [plans/ozo-ad-manage-delegations-onboarding-plan-1.md](plans/ozo-ad-manage-delegations-onboarding-plan-1.md), section 1.
-- [~] **M2: Initial code review** (fixes built 2026-12-09; PaulBlart to do): Pshelly's review grouped must fix / should fix / consider, followed by PaulBlart's security review. Plan section 2.
-- [ ] **M3: Comments and documentation pass with Commela**: plan section 3.
-- [~] **M4: Automated test suite**: built 2026-12-09, 111 tests; Contesta's audit to do. Plan section 4.
+- [~] **M2: Initial code review** (fixed and reviewed 2026-12-09; one decision left for the human, STATUS.md): Pshelly's review grouped must fix / should fix / consider, followed by PaulBlart's security review. Plan section 2.
+- [x] **M3: Comments and documentation pass with Commela** (2026-12-09): plan section 3.
+- [x] **M4: Automated test suite**: 2026-12-09, 242 tests; Contesta: green and sound. Plan section 4.
 
 ## Plan variants
 

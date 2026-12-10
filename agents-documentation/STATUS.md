@@ -1,51 +1,58 @@
 # Status: resume here
 
-Last handoff: 2026-12-09
+Last handoff: 2026-12-09 (second session)
 
-**1.0.0 is built on `development`** (Pshelly): the must-fix and should-fix
-items in the plan and [DECISIONS.md](DECISIONS.md) D2. Unit tests:
-**111/111 on PowerShell 7 and 5.1**, PSScriptAnalyzer clean. The grants and
-`-WhatIf` are **proven on the lab DC** ([KNOWLEDGE.md](KNOWLEDGE.md), "Lab
-run"), but the run found an exit-code bug (step 1). Not yet reviewed by
-PaulBlart, Commela, Lawra or Contesta.
+**1.0.0 is finished, apart from one decision by the human.** Contesta:
+**green and sound, 242/242** on PowerShell 7 and Windows PowerShell 5.1.
+PaulBlart: the code is clear to release. Lawra: no blocker. Commela's
+documentation is done. Every section is proven on the lab DC, DFS included
+([KNOWLEDGE.md](KNOWLEDGE.md), "Lab run 2" and "DFS, live").
 
 ## Blocker
 
-None, but **don't release before step 1**.
+**Open question 1** (PaulBlart's H1) decides what a permission grants, so it
+has to be answered before 1.0.0. Changing it later would break compatibility.
 
 ## Next steps
 
-1. **Fix: failed rows still exit 0 under `powershell.exe -File`.** Verified in
-   the lab: 4 failed rows, exit 0. Cause (Verified by Pshelly in Directory
-   Objects): `exit 1` becomes 0 when `#Requires` loads ImportExcel. Port the
-   fix from `../OZO-AD-Manage-Directory-Objects/ozo-ad-manage-directory-objects.ps1`
-   near line 889 (`$Host.SetShouldExit(1)`, with its conditions) to
-   `ozo-ad-manage-delegations.ps1` line 944. The current tests miss it: the
-   fake ImportExcel must call a function while it loads, as the real one
-   does. Failing test first, then rerun the lab's `bl.json` case.
-2. **PaulBlart (required: this script grants privilege):** see "For
-   PaulBlart" in KNOWLEDGE.md, starting with the Account Restrictions finding.
-3. **Example JSON errors (ours, fix with Pshelly):** seven entries use the
-   misspelt "Admninistration Servers Delegates", including other departments'
-   OUs; each "Service Accounts/<dept>" entry targets the People OU and group;
-   the DFSN folder example names a root. OZO Lab's configuration probably has
-   some of the same (see the global project's STATUS).
-4. Commela (README needs a prominent "this changes who controls your domain;
-   use `-WhatIf` first" warning; credits), then Lawra (DSACL's licence:
-   `Tests/Support/OZOFakes.psm1` retypes its parameter names).
-5. Contesta: audit and official run, once the editing is finished.
-6. The human: `merge-release`, publish (the Gallery still has 0.0.1).
+1. Ask the human the open questions below.
+2. If question 1 is "narrow": Pshelly, failing test first, replaces
+   DSACL's property-set grant in `EnableDisableComputers` and
+   `EnableDisableUsers` with `Add-DSACLCustom`, WriteProperty on
+   `userAccountControl` only (GUID from the schema map; fail the row if it's
+   missing), then checks the ACE in the lab. Commela edits the README's
+   "Account restrictions" section and its table rows, the help's permission
+   list, and the CHANGELOG. Then Contesta reruns.
+3. PaulBlart looks once at the README's permission table (agreed at the
+   recheck; it wasn't written yet then).
+4. `merge-release`, with Directory Objects 1.0.0. Set the CHANGELOG's 1.0.0
+   dates to the release date. GitHub first, then the human publishes with
+   OZO-Publish-PowerShell 2.0.0 (the Gallery has 0.0.1).
+5. Once 1.0.0 is on the Gallery, the human (PaulBlart and Lawra agree): unlist
+   0.0.1, whose `-WhatIf` really changes permissions, and add to the 0.0.1
+   and 0.0.2 GitHub release notes: "Don't use this version: `-WhatIf` really
+   changes permissions. Use 1.0.0 or later."
 
 ## Done but unverified
 
-- Not run live: each OU permission's ACE against 0.0.2's (the calls are
-  pinned identical in tests), `-Confirm`, the report's contents, DFSN folders
-  and DFSR (no such roles in the lab), PowerShell 7, the old-name fallback.
+- `-Confirm` answered by hand in a real console; the old-name configuration
+  fallback on a real machine.
 
-## Open questions
+## Open questions for the human
 
-- The human: GPO permission `None` (undocumented; it *removes* access) used
-  to pass through and is now rejected. Agreed?
-- The human: `Set-GPPermission` doesn't lower a higher existing level, yet
-  the row says Granted (as in 0.0.2). Leave, or say so in the message?
-- Accented names in BOM-less UTF-8 JSON (see Directory Objects' STATUS).
+1. **Blocks 1.0.0. Narrow `EnableDisable*`?** They write a whole property set
+   that also lets the holder take over those computers. PaulBlart and the
+   consultant recommend narrowing them to enabling and disabling.
+2. **Pin DSACL to exactly 1.0.0?** Seven years unchanged and unsigned, and it
+   runs as Domain Admin. The human chose minimum versions; PaulBlart
+   recommends an exception here.
+3. **Log every grant as it happens?** Today the event log gets counts unless
+   the report fails. Recommended: yes, for the audit trail.
+4. **Refuse risky targets and wildcards, or warn?** 1.0.0 warns. Recommended:
+   keep.
+5. **The example's structure** lets some delegate groups raise their own
+   rights. Documented. Redesign later?
+6. **GPO permission `None`** used to remove access and is now rejected.
+   Agreed?
+7. **`Set-GPPermission` doesn't lower a higher level**, yet the row says
+   Granted (the README says so). Say so in the row too? Recommended: yes.
