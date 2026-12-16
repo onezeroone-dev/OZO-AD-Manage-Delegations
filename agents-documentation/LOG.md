@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-16 AD lab run, consolidation Phase 3 (Linny)
+
+- Script 1.0.1 at `e6093ad`, run on the AD lab **DC** (WinPS 5.1.26100.1591) with DSACL 1.0.0, ImportExcel 7.8.10, OZOAD 1.1.1, OZOLogger 1.2.1 and the dev OZO 1.10.0 (`4a3d60d`), OZOFiles 1.3.0 (`8ed31d2`) and OZOStrings 1.5.0 (`2159252`). Changes only inside a temporary test OU and a test GPO, all deleted afterwards. **All checks pass.**
+- `-WhatIf -PassThru`: exit 0, Outcome `WhatIf`, no report. Run A (`CreateChildUsers` on the test sub-OU, `GpoRead` on GPO `=Linny P3 GPO`): exit 0, both Granted, the ACE and GPO permission present. Run B, same plus permission names `=1+1`, `+SUM(1,2)`, `-2+3`, `@SUM(A1)`, `https://example.invalid/x` and `=HYPERLINK("https://example.invalid","x")`: exit 1, "6 of 8 permissions failed"; the re-grant left the OU's ACE count unchanged (37). Missing configuration file: exit 1.
+- **Decision 6 guard confirmed:** in run B's report (read with `[OfficeOpenXml.ExcelPackage]`), every Description cell starting with those values, and `GpoRead for P3Group on =Linny P3 GPO`, is a String cell with the literal text, empty `.Formula` and no `.Hyperlink`; the apostrophe prefix is gone. Messages cells and the Success Booleans are unchanged.
+- Seen, not new: the three DFS sheets are written empty (no header row) when the configuration has no DFS sections. 5.1 logs a 4100 "System error." at the end of each exit-1 run (harmless).
+
 ## 2026-12-16 Contesta's 1.0.1 audit gaps closed (tests only)
 
 - Agents: Contesta (audit), Pshelly (fixes, briefed by the consultant)
