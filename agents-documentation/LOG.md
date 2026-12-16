@@ -2,6 +2,11 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-16 Function consolidation, Phase 2 (1.0.1)
+
+- Agents: Pshelly (briefed by the consultant)
+- Replaced `GetCellText` (apostrophe before `=`) and the inline `-File` test with OZOStrings 1.5.0 `ConvertTo-OZOExcelLiteral` and OZO 1.10.0 `Test-OZOProcessScript`; `#Requires` OZO 1.10.0 and OZOStrings 1.5.0 (new). Report cells change (decision 6): no apostrophe; `+ - @`, tab and CR now guarded (CHANGELOG).
+- Tests: dev-module functions copied into the fakes; `#Requires` version tests; real-module run; PaulBlart's real ImportExcel test; fake `Export-Excel` records cells faithfully. 291 passed, 9 skipped on 7.6.11 and 5.1; ImportExcel file 9/9 with 7.8.10. PSScriptAnalyzer clean.
 ## 2026-12-10
 
 - Agents: consultant

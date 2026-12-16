@@ -11,7 +11,7 @@ BeforeAll {
 
 Describe "Test safety" {
     It "fakes every command that the script calls, except ones that are known to be harmless" {
-        $Harmless = @("ForEach-Object", "Format-Table", "Get-Command", "Get-Content", "Get-Location", "Join-Path", "Out-Host", "Out-Null", "Resolve-Path", "Select-Object", "Set-StrictMode", "Split-Path", "Test-Path", "Where-Object")
+        $Harmless = @("ForEach-Object", "Format-Table", "Get-Command", "Get-Content", "Get-Location", "Join-Path", "Out-Host", "Out-Null", "Resolve-Path", "Select-Object", "Set-StrictMode", "Test-Path", "Where-Object")
         $Fakes = @($script:OZOFakeModules.Values | ForEach-Object { $_ })
         # Get the commands that are called by name
         $Names = @($script:Commands | ForEach-Object { $_.GetCommandName() } | Where-Object { $null -ne $_ } | Sort-Object -Unique)
@@ -47,7 +47,7 @@ Describe "Script file" {
         $Modules = @{}
         ForEach ($Module in $script:Ast.ScriptRequirements.RequiredModules) { $Modules[$Module.Name] = $Module.Version }
         @($Modules.Keys | Sort-Object) | Should -Be @($script:OZOFakeModules.Keys | Sort-Object)
-        $Expected = @{ DSACL = "1.0.0"; ImportExcel = "7.8.10"; OZO = "1.9.1"; OZOAD = "1.1.1"; OZOFiles = "1.2.0"; OZOLogger = "1.2.1" }
+        $Expected = @{ DSACL = "1.0.0"; ImportExcel = "7.8.10"; OZO = "1.10.0"; OZOAD = "1.1.1"; OZOFiles = "1.2.0"; OZOLogger = "1.2.1"; OZOStrings = "1.5.0" }
         ForEach ($Name in $Expected.Keys) { [String]$Modules[$Name] | Should -Be $Expected[$Name] -Because $Name }
         ForEach ($Name in @("ActiveDirectory", "DFSN", "DFSR", "GroupPolicy")) { $Modules[$Name] | Should -BeNullOrEmpty -Because $Name }
         # ModuleVersion is a minimum; RequiredVersion and MaximumVersion would refuse newer versions
@@ -59,6 +59,14 @@ Describe "Script file" {
             $Readme | Should -Match ("_" + $Name + "_ \(" + [Regex]::Escape($Expected[$Name]) + " or later\)")
         }
         $script:Ast.ScriptRequirements.RequiredPSVersion | Should -Be ([Version]"5.1")
+    }
+    It "uses the modules' functions instead of its own copies of them" {
+        @($script:Ast.FindAll({ Param ($Node) $Node -is [System.Management.Automation.Language.FunctionMemberAst] }, $true) | ForEach-Object { $_.Name }) | Should -Not -Contain "GetCellText"
+        $script:Text | Should -Not -Match "GetCommandLineArgs"
+        @($script:Commands | Where-Object { $_.GetCommandName() -eq "Test-OZOProcessScript" } | ForEach-Object { $_.Extent.Text }) | Should -Be @('Test-OZOProcessScript -ScriptPath $PSCommandPath')
+        @($script:Commands | Where-Object { $_.GetCommandName() -eq "ConvertTo-OZOExcelLiteral" }).Count | Should -Be 2
+        # The script still sets the exit code itself, which a module function must not do
+        $script:Text | Should -Match '\$Host\.SetShouldExit\(1\)'
     }
     It "lists only the RSAT modules, which aren't in the PowerShell Gallery, in .EXTERNALMODULEDEPENDENCIES" {
         # Install-Script doesn't install the modules named in this field
@@ -101,8 +109,8 @@ Describe "PSScriptInfo, parameters and help" {
     BeforeAll {
         $script:Help = Get-Help -Name $script:OZOScriptPath -Full
     }
-    It "has version 1.0.0, the same GUID as earlier versions, and the copyright line" {
-        $script:Text | Should -Match '(?m)^    \.VERSION 1\.0\.0\r?$'
+    It "has version 1.0.1, the same GUID as earlier versions, and the copyright line" {
+        $script:Text | Should -Match '(?m)^    \.VERSION 1\.0\.1\r?$'
         $script:Text | Should -Match '(?m)^    \.GUID 069ad55f-163a-4900-b35b-2a1100d64e81\r?$'
         $script:Text | Should -Match ('(?m)^    \.COPYRIGHT ' + [Regex]::Escape('Copyright (C) 2025-2026 Andy Lievertz. Released under the GNU General Public License, version 2 only (GPL-2.0-only).') + '\r?$')
         $script:Text | Should -Not -Match 'All rights reserved'

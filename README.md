@@ -23,13 +23,13 @@ For each combination of a target, an identity and a permission, the script check
 - A computer that's joined to the domain, and an account with the right to grant each permission in the configuration, such as a member of Domain Admins.
 - Windows PowerShell 5.1. The script doesn't run on PowerShell 7, which can't find the _GroupPolicy_ module.
 - The _ActiveDirectory_, _DFSN_, _DFSR_ and _GroupPolicy_ modules, which are part of the [Remote Server Administration Tools](https://learn.microsoft.com/troubleshoot/windows-server/system-management-components/remote-server-administration-tools).
-- The _DSACL_ (1.0.0 or later), _ImportExcel_ (7.8.10 or later), _OZO_ (1.9.1 or later), _OZOAD_ (1.1.1 or later), _OZOFiles_ (1.2.0 or later) and _OZOLogger_ (1.2.1 or later) modules.
+- The _DSACL_ (1.0.0 or later), _ImportExcel_ (7.8.10 or later), _OZO_ (1.10.0 or later), _OZOAD_ (1.1.1 or later), _OZOFiles_ (1.2.0 or later), _OZOLogger_ (1.2.1 or later) and _OZOStrings_ (1.5.0 or later) modules.
 
 ## Installation
-This script and the last six modules are published to the [PowerShell Gallery](https://learn.microsoft.com/powershell/gallery/overview). In an Administrator Windows PowerShell session, run:
+This script and the last seven modules are published to the [PowerShell Gallery](https://learn.microsoft.com/powershell/gallery/overview). In an Administrator Windows PowerShell session, run:
 
 ```powershell
-Install-Module -Name DSACL, ImportExcel, OZO, OZOAD, OZOFiles, OZOLogger
+Install-Module -Name DSACL, ImportExcel, OZO, OZOAD, OZOFiles, OZOLogger, OZOStrings
 Install-Script -Name ozo-ad-manage-delegations
 ```
 
@@ -251,7 +251,7 @@ The script writes an Excel (.xlsx) report to `OutDir`, with one worksheet for ea
 
 **The report lists only the permissions in this run's configuration.** It can support a security audit as a record of what one run reported, but it isn't proof: anyone who can open the file for editing can change it, and it isn't a list of everyone's permissions. It doesn't show those granted in any other way, or whether a permission is still there.
 
-Excel treats text that starts with an equals sign (`=`) as a formula, so the script puts an apostrophe (`'`) before it.
+Excel can treat text that starts with an equals sign (`=`), a plus sign (`+`), a minus sign (`-`), an at sign (`@`), a tab or a carriage return as a formula, so the script writes such text as plain text: the cell shows exactly the original text, and is never run as a formula or turned into a number. Text that looks like a web address isn't turned into a link.
 
 ### Result objects
 With `-PassThru`, the script also writes one object to the pipeline for each permission, with the properties `Type`, `Target`, `Identity`, `Permission`, `Description`, `Validates`, `Success`, `Outcome` and `Messages`. `Success` is true only when the permission was granted. `Outcome` is one of these:
@@ -282,7 +282,7 @@ In an interactive session, they're also written to the console, with one excepti
 - **Known limitation:** if the session's `$ErrorActionPreference` or `$WarningPreference` is `Stop`, an error or a warning before the script starts checking permissions stops it there, before it grants anything. Once it has started checking, it always finishes.
 
 ## Running the tests
-The unit tests need [Pester](https://pester.dev) 5.5 or later, but no domain and none of the modules above. They use fakes and never change Active Directory. Run them from a session that isn't elevated, in both editions of PowerShell:
+The unit tests need [Pester](https://pester.dev) 5.5 or later, but no domain and none of the modules above. They use fakes and never change Active Directory. The functions the script takes from the _OZO_ and _OZOStrings_ modules are read from their development copies, which must be cloned beside this repository (or in the folder named by the `OZO_DEV_MODULE_ROOT` environment variable); the tests never use copies installed from the PowerShell Gallery. One test file checks the real _ImportExcel_ module when it is installed, and is skipped when it isn't. Run them from a session that isn't elevated, in both editions of PowerShell:
 
 ```powershell
 pwsh -NoProfile -File .\Tests\Invoke-UnitTests.ps1

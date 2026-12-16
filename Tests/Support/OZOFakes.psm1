@@ -23,6 +23,10 @@
     - GpoLevels: what Get-GPPermission finds on every GPO, as "SID|permission" or "SID|permission|denied". GpoLevelsFail: it fails.
     - LogStops: logging a message at one of these levels throws, after the message is recorded, as OZOLogger does when the operator's preferences are Stop. Granted stands for the messages about granted permissions.
 
+    The fake Export-Excel records each cell as the real one (ImportExcel 7.8.10) writes it: a string starting with = becomes an object with Formula, a string that is a well-formed absolute URI becomes an object with Hyperlink (unless NoHyperLinkConversion is *), a number-like string becomes a number, and any other object that isn't a value type, such as the StringBuilder that ConvertTo-OZOExcelLiteral returns, becomes the text of its ToString(); the texts of those objects are also recorded in the sheet's Literals.
+
+    To the OZO and OZOStrings copies, New-OZOTestModules appends the functions that the script takes from those modules (Test-OZOProcessScript and ConvertTo-OZOExcelLiteral), unchanged from their development copies.
+
     Each module calls a function while it loads, as the real ImportExcel does, which makes PowerShell ignore the code that a script run with -File gives to exit.
 
     The parameters of the Add-DSACL* fakes are those of DSACL 1.0.0 (MIT License, Copyright (c) Simon Wahlin), with their types, so that a misspelt or mistyped argument fails here as it does in DSACL.
@@ -212,6 +216,17 @@ Function Add-DSACLResetPassword { [CmdletBinding()] Param ([Parameter(Mandatory)
 Function Add-DSACLCustom { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [Parameter(Mandatory)][System.DirectoryServices.ActiveDirectoryRights[]]$ActiveDirectoryRights, [Parameter(Mandatory)][System.Security.AccessControl.AccessControlType]$AccessControlType, [Guid]$ObjectType, [System.DirectoryServices.ActiveDirectorySecurityInheritance]$InheritanceType, [Guid]$InheritedObjectType) Add-FakeChange -Name "Add-DSACLCustom" -Data $PSBoundParameters -Target $TargetDN }
 
 # ImportExcel
+# Returns a cell value as the real Export-Excel (ImportExcel 7.8.10, Public/Export-Excel.ps1) would write it, in the same order of checks; -notcontains, because -ne on an array filters it
+Function ConvertTo-FakeCell {
+    Param ($Value, [String[]]$NoHyperLinkConversion)
+    If ($null -eq $Value -or $Value -is [System.ValueType]) { return $Value }
+    If ($Value -isnot [String]) { return $Value.ToString() }
+    If ($Value.Length -gt 0 -and $Value[0] -eq '=') { return [PSCustomObject]@{ Formula = ($Value -replace '^=', '') } }
+    If (@($NoHyperLinkConversion) -notcontains '*' -and [System.Uri]::IsWellFormedUriString($Value, [System.UriKind]::Absolute)) { return [PSCustomObject]@{ Hyperlink = $Value } }
+    $Number = $null
+    If ($Value -match '\d' -and [Double]::TryParse($Value, [System.Globalization.NumberStyles]::Any, [System.Globalization.NumberFormatInfo]::CurrentInfo, [Ref]$Number)) { return $Number }
+    return $Value
+}
 Function Export-Excel {
     [CmdletBinding()]
     Param ([Parameter(ValueFromPipeline = $true)]$InputObject, [String]$WorksheetName, [String]$Path, [String[]]$NoHyperLinkConversion)
@@ -222,7 +237,17 @@ Function Export-Excel {
         # Write a file, only in the tests' own folder
         If ([System.IO.Path]::GetFullPath($Path).StartsWith($env:OZO_TEST_ROOT + "\", [StringComparison]::OrdinalIgnoreCase) -eq $false) { throw ("The fake Export-Excel refused a path outside the tests' folder: " + $Path) }
         If ((Get-FakeState -Key "ExportWritesNothing") -notcontains "true") { [System.IO.File]::WriteAllText($Path, "fake") }
-        Add-FakeRecord -Kind "Sheet" -Name $WorksheetName -Data @{ Path = $Path; NoHyperLinkConversion = ($NoHyperLinkConversion -join ","); Rows = (@($Rows | ForEach-Object { $_ | ConvertTo-Json -Compress }) -join "`n") }
+        # Record each row cell by cell, as the real one writes it, and the text of each cell that arrived as an object rather than a string or a value, such as a StringBuilder, which the real one writes as plain text whatever it starts with
+        $Literals = [System.Collections.Generic.List[String]]::new()
+        $Cells = @($Rows | ForEach-Object {
+            $Row = [Ordered]@{}
+            ForEach ($Property in $_.PSObject.Properties) {
+                If ($null -ne $Property.Value -and $Property.Value -isnot [String] -and $Property.Value -isnot [System.ValueType]) { $Literals.Add($Property.Value.ToString()) }
+                $Row[$Property.Name] = ConvertTo-FakeCell -Value $Property.Value -NoHyperLinkConversion $NoHyperLinkConversion
+            }
+            [PSCustomObject]$Row | ConvertTo-Json -Compress -Depth 3
+        })
+        Add-FakeRecord -Kind "Sheet" -Name $WorksheetName -Data @{ Path = $Path; NoHyperLinkConversion = ($NoHyperLinkConversion -join ","); Rows = ($Cells -join "`n"); Literals = (ConvertTo-Json -InputObject @($Literals.ToArray()) -Compress) }
     }
 }
 

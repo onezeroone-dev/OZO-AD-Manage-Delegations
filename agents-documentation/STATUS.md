@@ -1,5 +1,7 @@
 # Status: resume here
 
+**1.0.1 on `development` (2026-12-16, not released):** Phase 2 of the Orchestrator function consolidation (`~/Git/Orchestrator/claude/plans/orchestrator-function-consolidation-plan-1.md`). The script uses OZO 1.10.0 and OZOStrings 1.5.0 (a new prerequisite) instead of its own copies, and report cells change (no apostrophe; more characters guarded); see CHANGELOG 1.0.1 and LOG.md. Tests: 291 passed, 9 skipped (ImportExcel not installed) on 7 and 5.1. Next: Contesta audit; AD lab check of the report cells (Phase 3); release only after OZO 1.10.0 and OZOStrings 1.5.0 are on the Gallery (publication party); Commela for the README and help wording.
+
 Last handoff: 2026-12-10
 
 **[1.0.0](https://github.com/onezeroone-dev/OZO-AD-Manage-Delegations/releases/tag/v1.0.0) is released**, on GitHub and the PowerShell
