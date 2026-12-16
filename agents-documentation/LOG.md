@@ -2,6 +2,13 @@
 
 Newest first. Use 3–6 lines per session.
 
+## 2026-12-16 Contesta's 1.0.1 audit gaps closed (tests only)
+
+- Agents: Contesta (audit), Pshelly (fixes, briefed by the consultant)
+- Contesta's audit of 1.0.1: green and sound, 291 passed and 9 skipped without ImportExcel, 300 with it, on 7 and 5.1; mutants M1-M15 killed. **The repo has no record of what M1-M15 changed**: her run logs held only the totals, and her mutant list wasn't written down. Ask her to list them here at her next audit.
+- Her four gaps, closed: (1) the `#Requires` version tests now ask the child process which folders it searches (`Get-OZOChildModulePath`) and skip only if a copy at or above the minimum is in one, so an all-users OZO 1.10.0 or OZOStrings 1.5.0 in `C:\Program Files\WindowsPowerShell\Modules` no longer turns the 5.1 run red; (2) `ConvertTo-FakeCell` has direct control tests, and a differential test against the real `Export-Excel` when ImportExcel is available; five fake mutants (no `*` check, `=` kept, no number parse, Booleans stringified, StringBuilder passed through) each failed a control test; (3) unguarded `-5`, tab+5 and CR+5 are asserted as `[Double]` with the real ImportExcel; (4) skip warnings expand `<Key>` (`Tests/Support/OZOTestRunner.ps1`), because Pester 6.2.0 leaves templates unexpanded in a test that `BeforeEach` skips.
+- Tests: 7.6.11: 333 passed with ImportExcel 7.8.10, 311 passed and 22 skipped without; 5.1 (5.1.26100): the same, 333 and 311/22. PSScriptAnalyzer clean.
+
 ## 2026-12-16 Function consolidation, Phase 2 (1.0.1)
 
 - Agents: Pshelly (briefed by the consultant)

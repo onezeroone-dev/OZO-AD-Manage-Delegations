@@ -1,6 +1,6 @@
 # Status: resume here
 
-**1.0.1 on `development` (2026-12-16, not released):** Phase 2 of the Orchestrator function consolidation (`~/Git/Orchestrator/claude/plans/orchestrator-function-consolidation-plan-1.md`). The script uses OZO 1.10.0 and OZOStrings 1.5.0 (a new prerequisite) instead of its own copies, and report cells change (no apostrophe; more characters guarded); see CHANGELOG 1.0.1 and LOG.md. Tests: 291 passed, 9 skipped (ImportExcel not installed) on 7 and 5.1. Next: Contesta audit; AD lab check of the report cells (Phase 3); release only after OZO 1.10.0 and OZOStrings 1.5.0 are on the Gallery (publication party); Commela for the README and help wording.
+**1.0.1 on `development` (2026-12-16, not released):** Phase 2 of the Orchestrator function consolidation (`~/Git/Orchestrator/claude/plans/orchestrator-function-consolidation-plan-1.md`). The script uses OZO 1.10.0 and OZOStrings 1.5.0 (a new prerequisite) instead of its own copies, and report cells change (no apostrophe; more characters guarded); see CHANGELOG 1.0.1 and LOG.md. Contesta audited it (green and sound) and her four test gaps are closed (LOG.md): 333 tests with ImportExcel, 311 passed and 22 skipped without, on 7 and 5.1. Next: Contesta re-run if wanted; AD lab check of the report cells (Phase 3); release only after OZO 1.10.0 and OZOStrings 1.5.0 are on the Gallery (publication party); Commela for the README and help wording.
 
 Last handoff: 2026-12-10
 

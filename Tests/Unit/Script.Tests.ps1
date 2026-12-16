@@ -136,3 +136,22 @@ Describe "PSScriptInfo, parameters and help" {
         @($script:Help.examples.example).Count | Should -BeGreaterOrEqual 3
     }
 }
+
+Describe "Test runner" {
+    BeforeAll {
+        . (Join-Path -Path $PSScriptRoot -ChildPath "..\Support\OZOTestRunner.ps1")
+    }
+    # Pester leaves <Key> in the ExpandedPath of a data-driven test that BeforeEach skips (Pester 6.2.0, 5.1 and 7), so Invoke-UnitTests.ps1 expands it
+    It "names a skipped test as <Expected> when its path is <Path>" -ForEach @(
+        @{ Path = "Real Export-Excel.writes <Text> as text"; Data = @{ Text = "=1+1" }; Expected = "Real Export-Excel.writes =1+1 as text" }
+        @{ Path = "D.writes <Text> as text"; Data = @{ Text = "`t5" }; Expected = 'D.writes `t5 as text' }
+        @{ Path = "D.writes <Text> as text"; Data = @{ Text = "`r`n5" }; Expected = 'D.writes `r`n5 as text' }
+        @{ Path = "D.<A> and <B>"; Data = @{ A = "x"; B = 2 }; Expected = "D.x and 2" }
+        @{ Path = "D.keeps <Missing>"; Data = @{ Text = "x" }; Expected = "D.keeps <Missing>" }
+        @{ Path = "D.single <_>"; Data = "value"; Expected = "D.single value" }
+        @{ Path = "D.no data <Text>"; Data = $null; Expected = "D.no data <Text>" }
+        @{ Path = "D.bell <Text>"; Data = @{ Text = [String][Char]7 }; Expected = "D.bell [char]0x07" }
+    ) {
+        Get-OZOTestDisplayName -Test ([PSCustomObject]@{ ExpandedPath = $Path; Data = $Data }) | Should -BeExactly $Expected
+    }
+}

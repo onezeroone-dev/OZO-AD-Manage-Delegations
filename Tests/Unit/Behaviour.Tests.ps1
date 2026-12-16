@@ -509,19 +509,29 @@ Describe "Exit code under -File" {
 }
 
 Describe "Exit codes with -File, for the modules in #Requires" {
-    BeforeAll {
-        # A released OZO or OZOStrings in PowerShell's own module folders would answer #Requires instead of the copies these tests choose
-        $script:Installed = @((Get-OZOTestModulePath) -split ";" | Where-Object { (Test-Path -LiteralPath (Join-Path -Path $_ -ChildPath "OZO")) -or (Test-Path -LiteralPath (Join-Path -Path $_ -ChildPath "OZOStrings")) })
+    It "asks the child process which folders it searches, which on Windows PowerShell 5.1 include Program Files" {
+        $Root = New-OZOTestModuleRoot
+        $Folders = @(Get-OZOChildModulePath -ModuleRoot $Root)
+        $Folders[0] | Should -Be $Root
+        If ($PSVersionTable.PSEdition -eq "Desktop") { $Folders | Should -Contain (Join-Path -Path $env:ProgramFiles -ChildPath "WindowsPowerShell\Modules") }
     }
-    BeforeEach {
-        If ($script:Installed.Count -gt 0) { Set-ItResult -Skipped -Because ("OZO or OZOStrings is installed in " + ($script:Installed -join ", ") + ", which the child process can't leave out") }
+    It "finds a copy of OZO at the minimum version, but not an older one, in a folder that the child searches" {
+        $Root = New-OZOTestModuleRoot
+        $New = New-OZOTestModuleRoot -Version @{ OZO = "1.10.0" }
+        $Old = New-OZOTestModuleRoot -Version @{ OZO = "1.9.1" }
+        @(Get-OZOQualifyingModule -Name "OZO" -ModuleRoot $Root, $New -Except $Root) | Where-Object { $_ -like ($New + "\*") } | Should -BeLike "*(1.10.0)"
+        @(Get-OZOQualifyingModule -Name "OZO" -ModuleRoot $Root, $Old -Except $Root) | Where-Object { $_ -like ($Old + "\*") } | Should -BeNullOrEmpty
     }
     It "exits with 1, without running, when <Label>" -ForEach @(
         @{ Label = "OZO is 1.9.1, older than 1.10.0"; Without = @(); Version = @{ OZO = "1.9.1" }; Name = "OZO" }
         @{ Label = "OZOStrings is 1.4.0, older than 1.5.0"; Without = @(); Version = @{ OZOStrings = "1.4.0" }; Name = "OZOStrings" }
         @{ Label = "OZOStrings isn't installed"; Without = @("OZOStrings"); Version = @{}; Name = "OZOStrings" }
     ) {
-        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions "LinkGPO") -ModuleRoot (New-OZOTestModuleRoot -Without $Without -Version $Version)
+        $Root = New-OZOTestModuleRoot -Without $Without -Version $Version
+        # A copy that meets the minimum in any other folder the child searches (Windows PowerShell 5.1 adds Program Files) would answer #Requires instead; an older copy can't
+        $Qualifying = @(Get-OZOQualifyingModule -Name $Name -ModuleRoot $Root -Except $Root)
+        If ($Qualifying.Count -gt 0) { Set-ItResult -Skipped -Because ("a copy of " + $Name + " that meets the minimum is installed where the child process looks: " + ($Qualifying -join ", ")) }
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions "LinkGPO") -ModuleRoot $Root
         $Run.ExitCode | Should -Be 1
         # No fake was called and nothing was logged, because PowerShell refused to start the script
         $Run.Records.Count | Should -Be 0
