@@ -251,7 +251,7 @@ The script writes an Excel (.xlsx) report to `OutDir`, with one worksheet for ea
 
 **The report lists only the permissions in this run's configuration.** It can support a security audit as a record of what one run reported, but it isn't proof: anyone who can open the file for editing can change it, and it isn't a list of everyone's permissions. It doesn't show those granted in any other way, or whether a permission is still there.
 
-Excel can treat text that starts with an equals sign (`=`), a plus sign (`+`), a minus sign (`-`), an at sign (`@`), a tab or a carriage return as a formula, so the script writes such text as plain text: the cell shows exactly the original text, and is never run as a formula or turned into a number. Text that looks like a web address isn't turned into a link.
+Excel and ImportExcel can turn text that starts with an equals sign (`=`), a plus sign (`+`), a minus sign (`-`), an at sign (`@`), a tab or a carriage return into a formula or a number, so the script writes such text as plain text: the cell shows exactly the original text. Text that looks like a web address isn't turned into a link.
 
 ### Result objects
 With `-PassThru`, the script also writes one object to the pipeline for each permission, with the properties `Type`, `Target`, `Identity`, `Permission`, `Description`, `Validates`, `Success`, `Outcome` and `Messages`. `Success` is true only when the permission was granted. `Outcome` is one of these:

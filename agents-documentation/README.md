@@ -33,9 +33,9 @@ anyone new. Commela builds the credits in the repo's root README from this
 list, so keep it accurate and don't remove past contributors.
 
 - Claude (consultant): onboarding setup and coordination, lab runs
-- Pshelly: PowerShell expert; onboarding plan, the 1.0.0 rewrite and the test suite
+- Pshelly: PowerShell expert; onboarding plan, the 1.0.0 rewrite and the test suite, and the 1.0.1 switch to the OZO and OZOStrings module functions with its tests
 - PaulBlart: the security review and its recheck
-- Commela: the 1.0.0 documentation
+- Commela: the 1.0.0 documentation and the 1.0.1 wording pass
 - Lawra: the licensing, trademark and privacy review
 - Linny: the live DFS test in the AD lab
-- Contesta: the test audit
+- Contesta: the test audits of 1.0.0 and 1.0.1

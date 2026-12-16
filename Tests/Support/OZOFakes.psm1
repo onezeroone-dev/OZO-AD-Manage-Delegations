@@ -216,7 +216,7 @@ Function Add-DSACLResetPassword { [CmdletBinding()] Param ([Parameter(Mandatory)
 Function Add-DSACLCustom { [CmdletBinding()] Param ([Parameter(Mandatory)][String]$TargetDN, [Parameter(Mandatory)][String]$DelegateDN, [Parameter(Mandatory)][System.DirectoryServices.ActiveDirectoryRights[]]$ActiveDirectoryRights, [Parameter(Mandatory)][System.Security.AccessControl.AccessControlType]$AccessControlType, [Guid]$ObjectType, [System.DirectoryServices.ActiveDirectorySecurityInheritance]$InheritanceType, [Guid]$InheritedObjectType) Add-FakeChange -Name "Add-DSACLCustom" -Data $PSBoundParameters -Target $TargetDN }
 
 # ImportExcel
-# Returns a cell value as the real Export-Excel (ImportExcel 7.8.10, Public/Export-Excel.ps1) would write it, in the same order of checks; -notcontains, because -ne on an array filters it
+# ConvertTo-FakeCell function; returns a cell value as the real Export-Excel (ImportExcel 7.8.10, Public/Export-Excel.ps1) would write it, in the same order of checks; -notcontains, because -ne on an array filters it
 Function ConvertTo-FakeCell {
     Param ($Value, [String[]]$NoHyperLinkConversion)
     If ($null -eq $Value -or $Value -is [System.ValueType]) { return $Value }
