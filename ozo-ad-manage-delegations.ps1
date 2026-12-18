@@ -1,8 +1,8 @@
 #Requires -Version 5.1
-#Requires -Modules ActiveDirectory,DFSN,DFSR,GroupPolicy,@{ModuleName="DSACL";ModuleVersion="1.0.0"},@{ModuleName="ImportExcel";ModuleVersion="7.8.10"},@{ModuleName="OZO";ModuleVersion="1.9.1"},@{ModuleName="OZOAD";ModuleVersion="1.1.1"},@{ModuleName="OZOFiles";ModuleVersion="1.2.0"},@{ModuleName="OZOLogger";ModuleVersion="1.2.1"}
+#Requires -Modules ActiveDirectory,DFSN,DFSR,GroupPolicy,@{ModuleName="DSACL";ModuleVersion="1.0.0"},@{ModuleName="ImportExcel";ModuleVersion="7.8.10"},@{ModuleName="OZO";ModuleVersion="1.10.0"},@{ModuleName="OZOAD";ModuleVersion="1.1.1"},@{ModuleName="OZOFiles";ModuleVersion="1.2.0"},@{ModuleName="OZOLogger";ModuleVersion="1.2.1"},@{ModuleName="OZOStrings";ModuleVersion="1.5.0"}
 
 <#PSScriptInfo
-    .VERSION 1.0.0
+    .VERSION 1.0.1
     .GUID 069ad55f-163a-4900-b35b-2a1100d64e81
     .AUTHOR Andy Lievertz <alievertz@onezeroone.dev>
     .COMPANYNAME One Zero One
@@ -107,7 +107,7 @@
 
     Run this script as a user with the right to grant each permission (for example, a Domain Admin).
 
-    Requires Windows PowerShell 5.1 (PowerShell 7 can't find the GroupPolicy module); the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.9.1, OZOAD 1.1.1, OZOFiles 1.2.0 and OZOLogger 1.2.1.
+    Requires Windows PowerShell 5.1 (PowerShell 7 can't find the GroupPolicy module); the ActiveDirectory, DFSN, DFSR and GroupPolicy modules from the Remote Server Administration Tools; and these modules, at these versions or later: DSACL 1.0.0, ImportExcel 7.8.10, OZO 1.10.0, OZOAD 1.1.1, OZOFiles 1.2.0, OZOLogger 1.2.1 and OZOStrings 1.5.0.
 
     Messages are written through OZOLogger to the Windows Event Log: to Applications and Services Logs > One Zero One > Operational when the One Zero One event provider is installed, and otherwise to Applications and Services Logs > Microsoft > Windows > PowerShell > Operational as event 4100. In an interactive session they're also written to the console, with one exception: each permission is logged as soon as it's granted, in the event log only, which leaves a record even if something stops the run. Writing to the event log doesn't support -WhatIf, so messages are logged even with -WhatIf.
 
@@ -570,16 +570,6 @@ Class OZOMain {
         # Return
         return $Return
     }
-    # METHODS: GetCellText method; returns text that ImportExcel won't write as a formula, which text that starts with an equals sign becomes
-    Static [String] GetCellText([String]$Text) {
-        # Determine if the text starts with an equals sign
-        If ($Text.StartsWith("=",[System.StringComparison]::Ordinal) -eq $true) {
-            # Text starts with an equals sign; put an apostrophe before it
-            return ("'" + $Text)
-        }
-        # Return
-        return $Text
-    }
     # METHODS: GetResultText method; returns a permission's result as one line of text
     Static [String] GetResultText([OZOPermission]$Permission) {
         # Control variable
@@ -630,8 +620,8 @@ Class OZOMain {
             If ($this.ScriptCmdlet.ShouldProcess($this.excelPath,"Export Excel report")) {
                 # Report is allowed; iterate over the worksheets
                 ForEach ($Sheet in $Sheets) {
-                    # Export the permissions of this type
-                    $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={[OZOMain]::GetCellText($_.Description)}},Success,@{Name="Messages";Expression={[OZOMain]::GetCellText($_.Messages -Join "; ")}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -NoHyperLinkConversion "*" -ErrorAction Stop
+                    # Export the permissions of this type; ConvertTo-OZOExcelLiteral wraps text that would start a formula in a StringBuilder, which Export-Excel writes as plain text with the same visible text (CWE-1236)
+                    $this.GetRows($Sheet.Type) | Select-Object -Property @{Name=$Sheet.Heading;Expression={(ConvertTo-OZOExcelLiteral -Value $_.Description)}},Success,@{Name="Messages";Expression={(ConvertTo-OZOExcelLiteral -Value ($_.Messages -Join "; "))}} | Export-Excel -WorksheetName $Sheet.Name -Path $this.excelPath -NoHyperLinkConversion "*" -ErrorAction Stop
                 }
                 # Determine if the report does not exist
                 If ((Test-Path -LiteralPath $this.excelPath -PathType Leaf) -eq $false) {
@@ -1385,10 +1375,8 @@ If ($PassThru -eq $true) {
 }
 # Determine if the process failed
 If ($ozoMain.Success -eq $false) {
-    # Process failed; get the first script named on the command line, which is the script that this PowerShell process was started to run, if any
-    [String] $startedScript = ([Environment]::GetCommandLineArgs() | Where-Object { $_ -Like "*.ps1" } | Select-Object -First 1)
-    # Determine if it is this script and the process was not started with -NoExit
-    If ($startedScript -Match ('(^|[\\/])' + [Regex]::Escape((Split-Path -Path $PSCommandPath -Leaf)) + '$') -And @([Environment]::GetCommandLineArgs() | Where-Object { $_ -Match '^[-/]+noe' }).Count -eq 0) {
+    # Process failed; determine if this PowerShell process was started to run this script with -File, and not with -NoExit
+    If ((Test-OZOProcessScript -ScriptPath $PSCommandPath) -eq $true) {
         # Process was started to run this script; set its exit code, because loading ImportExcel through #Requires makes PowerShell ignore the code given to exit
         $Host.SetShouldExit(1)
     }

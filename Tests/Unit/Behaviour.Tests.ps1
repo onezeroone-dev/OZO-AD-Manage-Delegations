@@ -508,6 +508,51 @@ Describe "Exit code under -File" {
     }
 }
 
+Describe "Exit codes with -File, for the modules in #Requires" {
+    It "asks the child process which folders it searches, which on Windows PowerShell 5.1 include Program Files" {
+        $Root = New-OZOTestModuleRoot
+        $Folders = @(Get-OZOChildModulePath -ModuleRoot $Root)
+        $Folders[0] | Should -Be $Root
+        If ($PSVersionTable.PSEdition -eq "Desktop") { $Folders | Should -Contain (Join-Path -Path $env:ProgramFiles -ChildPath "WindowsPowerShell\Modules") }
+    }
+    It "finds a copy of OZO at the minimum version, but not an older one, in a folder that the child searches" {
+        $Root = New-OZOTestModuleRoot
+        $New = New-OZOTestModuleRoot -Version @{ OZO = "1.10.0" }
+        $Old = New-OZOTestModuleRoot -Version @{ OZO = "1.9.1" }
+        @(Get-OZOQualifyingModule -Name "OZO" -ModuleRoot $Root, $New -Except $Root) | Where-Object { $_ -like ($New + "\*") } | Should -BeLike "*(1.10.0)"
+        @(Get-OZOQualifyingModule -Name "OZO" -ModuleRoot $Root, $Old -Except $Root) | Where-Object { $_ -like ($Old + "\*") } | Should -BeNullOrEmpty
+    }
+    It "exits with 1, without running, when <Label>" -ForEach @(
+        @{ Label = "OZO is 1.9.1, older than 1.10.0"; Without = @(); Version = @{ OZO = "1.9.1" }; Name = "OZO" }
+        @{ Label = "OZOStrings is 1.4.0, older than 1.5.0"; Without = @(); Version = @{ OZOStrings = "1.4.0" }; Name = "OZOStrings" }
+        @{ Label = "OZOStrings isn't installed"; Without = @("OZOStrings"); Version = @{}; Name = "OZOStrings" }
+    ) {
+        $Root = New-OZOTestModuleRoot -Without $Without -Version $Version
+        # A copy that meets the minimum in any other folder the child searches (Windows PowerShell 5.1 adds Program Files) would answer #Requires instead; an older copy can't
+        $Qualifying = @(Get-OZOQualifyingModule -Name $Name -ModuleRoot $Root -Except $Root)
+        If ($Qualifying.Count -gt 0) { Set-ItResult -Skipped -Because ("a copy of " + $Name + " that meets the minimum is installed where the child process looks: " + ($Qualifying -join ", ")) }
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions "LinkGPO") -ModuleRoot $Root
+        $Run.ExitCode | Should -Be 1
+        # No fake was called and nothing was logged, because PowerShell refused to start the script
+        $Run.Records.Count | Should -Be 0
+        ($Run.StdOut + $Run.StdErr) | Should -Match ("\b" + $Name + "\b")
+    }
+    It "runs with the real OZO and OZOStrings from their development repositories, and exits with <Code> when <Label>" -ForEach @(
+        @{ Label = "every permission is granted"; Json = '{"ADOUDelegations":[{"OUs":["OU=A,DC=contoso,DC=com"],"Identities":["Delegates"],"Permissions":["LinkGPO"]}]}'; State = @{}; Code = 0 }
+        @{ Label = "a permission fails"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["NoSuch"]}]}'; State = @{}; Code = 1 }
+        @{ Label = "the report can't be written"; Json = '{"ADOUDelegations":[{"OUs":["OU=A"],"Identities":["I"],"Permissions":["LinkGPO"]}]}'; State = @{ ExportFails = "true" }; Code = 1 }
+        @{ Label = "the configuration is invalid"; Json = '{ not json'; State = @{}; Code = 1 }
+    ) {
+        $Fakes = New-OZOTestModuleRoot -Without "OZO", "OZOStrings"
+        $Real = @("OZO", "OZOStrings" | ForEach-Object { Split-Path -Path (Split-Path -Path (Get-OZODevModulePath -Name $_) -Parent) -Parent })
+        $Run = Invoke-OZOScriptUnderTest -Configuration $Json -State $State -ModuleRoot (@($Fakes) + $Real)
+        $Run.ExitCode | Should -Be $Code
+        # Canary: the fake logger answered, so the script ran against the fakes of the other modules
+        @($Run.Log | Where-Object { $_.Message -eq "Starting process." }).Count | Should -Be 1
+        If ($Code -eq 0) { @($Run.Sheets).Count | Should -Be 5 }
+    }
+}
+
 Describe "Default configuration" {
     BeforeAll {
         $script:NewJson = (New-OZOTestDelegation -OUs "OU=New" | ConvertTo-Json -Depth 5)
@@ -866,8 +911,12 @@ Describe "Text that Excel would run" {
     It "isn't written to the report as a formula or a hyperlink, and -PassThru returns it unchanged" {
         $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions '=HYPERLINK(1)', "LinkGPO") -PassThru
         $Rows = @(Get-OZOTestRows -Run $Run)
-        $Rows[0].Description | Should -BeExactly "'=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
+        # [1.0.1] The cell shows the text itself, with no apostrophe in front, because ConvertTo-OZOExcelLiteral passes it to Export-Excel as a StringBuilder; the fake would record a bare string starting with = as a formula object
+        $Rows[0].Description | Should -BeOfType [String]
+        $Rows[0].Description | Should -BeExactly "=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
         $Rows[1].Description | Should -BeExactly "LinkGPO for Delegates on OU=A,DC=contoso,DC=com"
+        $Run.Sheets[0].Data.Literals | Should -Contain "=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
+        $Run.Sheets[0].Data.Literals | Should -Not -Contain "LinkGPO for Delegates on OU=A,DC=contoso,DC=com"
         $Run.Results[0].Description | Should -BeExactly "=HYPERLINK(1) for Delegates on OU=A,DC=contoso,DC=com"
         $Run.Results[0].Permission | Should -BeExactly "=HYPERLINK(1)"
         $Run.Sheets.Count | Should -Be 5
@@ -876,6 +925,22 @@ Describe "Text that Excel would run" {
     It "isn't at the start of the Messages column either" {
         $Run = Invoke-OZOScriptUnderTest -Configuration @{ ADDFSRPermissions = @(@{ DFSRGroups = @("=R*"); Identities = @("Delegates") }) } -State @{ ReplicationGroups = @("=RG") }
         (Get-OZOTestRows -Run $Run).Messages | Should -BeExactly "WARNING: =R* matches 1 replication group: =RG"
+    }
+    It "[1.0.1] is written as plain text when it starts with <Label>, which version 1.0.0 didn't guard" -ForEach @(
+        @{ Label = "a plus sign"; Text = "+1+1" }
+        @{ Label = "a minus sign"; Text = "-5" }
+        @{ Label = "an at sign"; Text = "@SUM(A1)" }
+        @{ Label = "a tab"; Text = "`t5" }
+        @{ Label = "a carriage return"; Text = "`r5" }
+    ) {
+        $Description = $Text + " for Delegates on OU=A,DC=contoso,DC=com"
+        $Run = Invoke-OZOScriptUnderTest -Configuration (New-OZOTestDelegation -Permissions $Text) -PassThru
+        $Rows = @(Get-OZOTestRows -Run $Run)
+        $Rows.Count | Should -Be 1
+        $Rows[0].Description | Should -BeOfType [String]
+        $Rows[0].Description | Should -BeExactly $Description
+        @($Run.Sheets | ForEach-Object { $_.Data.Literals }) | Should -Contain $Description
+        $Run.Results[0].Description | Should -BeExactly $Description
     }
 }
 
