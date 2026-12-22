@@ -18,4 +18,4 @@ Legend: `[x]` done · `[~]` in progress · `[ ]` pending · `[-]` dropped
 
 | Plan file | Status | Notes |
 |---|---|---|
-| `plans/ozo-ad-manage-delegations-onboarding-plan-1.md` | Selected | Approved by the human 2026-12-09, with D2 on top. |
+| `plans/ozo-ad-manage-delegations-onboarding-plan-1.md` | Done 2026-12-10 | Approved by the human 2026-12-09, with D2 on top. |

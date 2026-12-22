@@ -1,6 +1,8 @@
 # OZO AD Manage Delegations: onboarding plan (variant 1)
 
-Author: Pshelly, 2026-12-04. Status: draft, awaiting the human's approval.
+Status: **Done** 2026-12-10. M1 to M5 finished, v1.0.0 released; later work is in STATUS.md.
+
+Author: Pshelly, 2026-12-04.
 
 This script grants AD, GPO and DFS permissions from a JSON file. It changes
 security descriptors in a live domain, so this plan puts a security review
